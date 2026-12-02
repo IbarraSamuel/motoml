@@ -81,10 +81,6 @@ version = "1.3.0"
 preview = ["pixi-build"]
 channel-priority = "disabled"
 
-[tool.pixi.pypi-options]
-extra-index-urls = ["https://whl.modular.com/nightly/simple/"]
-no-build-isolation = ["motoml"]
-
 [tool.pixi.package]
 name = "motoml"
 version = "1.3.0"
@@ -102,46 +98,46 @@ mojo-compiler = "1.3.*"
 [tool.pixi.package.run-dependencies]
 mojo-compiler = "1.3.*"
 
-[tool.pixi.dependencies]
+[tool.pixi.feature.core.dependencies]
 mojo = "1.3.*"
 
-[tool.pixi.feature.gpu.dependencies]
+[tool.pixi.feature.max-gpu.dependencies]
 max-core = "*"
 
 [tool.pixi.environments]
-default = { solve-group = "default" }
-gpu = { features = ["gpu"] }
+default = { features = ["core"], no-default-feature = true, solve-group = "default" }
+gpu = { features = ["core", "max-gpu"], no-default-feature = true }
 
-[tool.pixi.tasks]
+[tool.pixi.feature.core.tasks]
 # Run parser reading TOML from stdin
-parser = { cmd = "uv run mojo tests/stdin_parser.mojo" }
+parser = { cmd = "mojo tests/stdin_parser.mojo" }
 
 # Test tasks
-test-parsing = { cmd = "uv run mojo test_parsing.mojo", cwd = "tests", depends-on = [
+test-parsing = { cmd = "mojo test_parsing.mojo", cwd = "tests", depends-on = [
     "package",
     "move-to-test",
 ] }
-test-strict-spec = { cmd = "uv run mojo test_strict_spec.mojo", cwd = "tests", depends-on = [
+test-strict-spec = { cmd = "mojo test_strict_spec.mojo", cwd = "tests", depends-on = [
     "package",
     "move-to-test",
 ] }
-test-views-and-types = { cmd = "uv run mojo test_views_and_types.mojo", cwd = "tests", depends-on = [
+test-views-and-types = { cmd = "mojo test_views_and_types.mojo", cwd = "tests", depends-on = [
     "package",
     "move-to-test",
 ] }
-test-reflection = { cmd = "uv run mojo test_reflection.mojo", cwd = "tests", depends-on = [
+test-reflection = { cmd = "mojo test_reflection.mojo", cwd = "tests", depends-on = [
     "package",
     "move-to-test",
 ] }
-test-reflection-serde = { cmd = "uv run mojo test_reflection_serde.mojo", cwd = "tests", depends-on = [
+test-reflection-serde = { cmd = "mojo test_reflection_serde.mojo", cwd = "tests", depends-on = [
     "package",
     "move-to-test",
 ] }
-test-comptime = { cmd = "uv run mojo test_comptime.mojo", cwd = "tests", depends-on = [
+test-comptime = { cmd = "mojo test_comptime.mojo", cwd = "tests", depends-on = [
     "package",
     "move-to-test",
 ] }
-test-toml-suite = { cmd = "uv run mojo test_toml_suite.mojo", cwd = "tests", depends-on = [
+test-toml-suite = { cmd = "mojo test_toml_suite.mojo", cwd = "tests", depends-on = [
     "package",
     "move-to-test",
 ] }
@@ -161,36 +157,36 @@ build-python = "python -c \"import os, subprocess, sys, tempfile; tmp = tempfile
 test-python = "python -c \"import os, subprocess, sys; lib = os.path.join(os.environ.get('CONDA_PREFIX', ''), 'lib', 'mojo'); gpu = os.path.isfile(os.path.join(lib, 'max.mojoc')) and os.path.isfile(os.path.join(lib, 'layout.mojoc')); extra = ['--extra', 'max'] if gpu else []; sys.exit(subprocess.call(['uv', 'sync', '--no-install-project', *extra, '--group', 'dev', '--group', 'test']) or subprocess.call(['uv', 'run', '--no-build-isolation', '--reinstall-package', 'motoml', *extra, '--group', 'dev', '--group', 'test', 'pytest']))\""
 
 # Benchmarks & fuzzing
-bench-parser = { cmd = "uv run mojo bench_compare.mojo", cwd = "tests", depends-on = [
+bench-parser = { cmd = "mojo bench_compare.mojo", cwd = "tests", depends-on = [
     "package",
     "move-to-test",
 ] }
-bench-lazy = { cmd = "uv run mojo bench_lazy.mojo", cwd = "tests", depends-on = [
+bench-lazy = { cmd = "mojo bench_lazy.mojo", cwd = "tests", depends-on = [
     "package",
     "move-to-test",
 ] }
-bench-generic = { cmd = "uv run mojo bench_lazy_generic.mojo", cwd = "tests", depends-on = [
+bench-generic = { cmd = "mojo bench_lazy_generic.mojo", cwd = "tests", depends-on = [
     "package",
     "move-to-test",
 ] }
-fuzz-lazy = { cmd = "uv run python fuzz_diff.py", cwd = "tests", depends-on = [
+fuzz-lazy = { cmd = "python fuzz_diff.py", cwd = "tests", depends-on = [
     "package",
     "move-to-test",
 ] }
 
 # Build tasks
-build = { cmd = "uv run mojo build stdin_parser.mojo -o ../motoml", cwd = "tests", depends-on = [
+build = { cmd = "mojo build stdin_parser.mojo -o ../motoml", cwd = "tests", depends-on = [
     "package",
     "move-to-test",
 ] }
-debug_build = { cmd = "uv run mojo build stdin_parser.mojo -o ../motoml_debug -D LOG=1", cwd = "tests", depends-on = [
+debug_build = { cmd = "mojo build stdin_parser.mojo -o ../motoml_debug -D LOG=1", cwd = "tests", depends-on = [
     "package",
     "move-to-test",
 ] }
-package = "uv run mojo precompile src/ -o motoml.mojoc"
+package = "mojo precompile src/ -o motoml.mojoc"
 move-to-test = "mv motoml.mojoc tests/motoml.mojoc"
 
-[tool.pixi.feature.gpu.tasks]
+[tool.pixi.feature.max-gpu.tasks]
 package-gpu-core = "mojo precompile src/ -o tests/motoml.mojoc"
 package-gpu = { cmd = "mojo precompile gpu/ -I tests -o tests/motoml_gpu.mojoc", depends-on = ["package-gpu-core"] }
 test-gpu = { cmd = "mojo test_gpu_parsing.mojo", cwd = "tests", depends-on = ["package-gpu"] }
