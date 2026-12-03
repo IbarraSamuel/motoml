@@ -72,19 +72,13 @@ def bench_corpus_row(
         var nb = gpu._run_stage1_gpu[True](bytes)
         var ts1 = perf_counter_ns()
         var cur = _CachedBlockCursor(
-            gpu.cached_block_starts.unsafe_ptr()
-            .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
-            gpu.cached_block_lens.unsafe_ptr()
-            .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
-            gpu.cached_tokens.unsafe_ptr()
-            .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            Span(gpu.cached_block_starts).as_imm(),
+            Span(gpu.cached_block_lens).as_imm(),
+            Span(gpu.cached_tokens).as_imm(),
             0,
             nb,
         )
-        var bld = _Stage2Builder[True, bytes.origin](bytes, cur^)
+        var bld = _Stage2Builder[True](bytes, cur^)
         _ = bld.parse_document()
         var tape = bld^.into_tape()
         var ts2 = perf_counter_ns()

@@ -183,7 +183,28 @@ struct GpuTomlParser(Movable, not RegisterPassable):
         var sample = "a = 1\n"
         _ = self._run_stage1_gpu[strict](sample.as_bytes())
 
-    def _ensure_input_capacity(mut self, n_bytes: Int) raises:
+    def _ensure_input_capacity(mut self, n_bytes: Int) raises __accesses(
+        mut self.ctx,
+        imm self.has_unified_memory,
+        mut self.byte_cap,
+        mut self.block_cap,
+        mut self.tok_cap,
+        mut self.d_input,
+        mut self.d_thread_fst,
+        mut self.d_block_lo,
+        mut self.d_block_hi,
+        mut self.d_block_state,
+        mut self.d_block_starts,
+        mut self.d_block_lens,
+        mut self.d_tokens,
+        mut self.h_staging_in,
+        mut self.h_staging_toks,
+        mut self.h_staging_bs,
+        mut self.h_staging_bl,
+        mut self.cached_block_starts,
+        mut self.cached_block_lens,
+        mut self.cached_tokens,
+    ):
         var changed = False
         if n_bytes > self.byte_cap:
             var grow_b = (
@@ -244,7 +265,14 @@ struct GpuTomlParser(Movable, not RegisterPassable):
         if changed:
             self.ctx.synchronize()
 
-    def _grow_token_buffers(mut self, req_toks: Int) raises:
+    def _grow_token_buffers(mut self, req_toks: Int) raises __accesses(
+        mut self.ctx,
+        imm self.has_unified_memory,
+        mut self.tok_cap,
+        mut self.d_tokens,
+        mut self.h_staging_toks,
+        mut self.cached_tokens,
+    ):
         var doubled = (
             self.tok_cap * 2 if req_toks < 32 * 1024 * 1024 else req_toks
         )
@@ -263,7 +291,30 @@ struct GpuTomlParser(Movable, not RegisterPassable):
 
     def _run_stage1_gpu[
         strict: Bool
-    ](mut self, bytes: Span[Byte, _]) raises -> Int:
+    ](mut self, bytes: Span[Byte, _]) raises -> Int __accesses(
+        mut self.ctx,
+        imm self.has_unified_memory,
+        mut self.byte_cap,
+        mut self.block_cap,
+        mut self.tok_cap,
+        mut self.d_input,
+        mut self.d_thread_fst,
+        mut self.d_block_lo,
+        mut self.d_block_hi,
+        mut self.d_block_state,
+        mut self.d_block_starts,
+        mut self.d_block_lens,
+        mut self.d_tokens,
+        mut self.d_status,
+        mut self.h_staging_in,
+        mut self.h_staging_toks,
+        mut self.h_staging_bs,
+        mut self.h_staging_bl,
+        mut self.h_staging_status,
+        mut self.cached_block_starts,
+        mut self.cached_block_lens,
+        mut self.cached_tokens,
+    ):
         var n_bytes = len(bytes)
         self._ensure_input_capacity(n_bytes)
         var num_blocks = max(1, ceildiv(n_bytes, GPU_BYTES_PER_BLOCK))
@@ -322,7 +373,7 @@ struct GpuTomlParser(Movable, not RegisterPassable):
             ]
 
             if not self.has_unified_memory:
-                if case .Some(ref h_in) = self.h_staging_in:
+                if case .some(ref h_in) = self.h_staging_in:
                     _ = external_call["memcpy", Int](
                         h_in.unsafe_ptr(), bytes.unsafe_ptr(), n_bytes
                     )
@@ -407,13 +458,13 @@ struct GpuTomlParser(Movable, not RegisterPassable):
                 return num_blocks
             else:
                 var est_toks = min(self.tok_cap, max(64, n_bytes))
-                __guard case .Some(ref h_st) = self.h_staging_status else:
+                guard case .some(ref h_st) = self.h_staging_status else:
                     return -1
-                __guard case .Some(ref h_bs) = self.h_staging_bs else:
+                guard case .some(ref h_bs) = self.h_staging_bs else:
                     return -1
-                __guard case .Some(ref h_bl) = self.h_staging_bl else:
+                guard case .some(ref h_bl) = self.h_staging_bl else:
                     return -1
-                __guard case .Some(ref h_tk) = self.h_staging_toks else:
+                guard case .some(ref h_tk) = self.h_staging_toks else:
                     return -1
                 self.ctx.enqueue_copy(dst_buf=h_st, src_buf=self.d_status)
                 self.ctx.enqueue_copy(
@@ -493,19 +544,13 @@ struct GpuTomlParser(Movable, not RegisterPassable):
             return _parse_tape[strict](bytes)
 
         var cur = _CachedBlockCursor(
-            self.cached_block_starts.unsafe_ptr()
-            .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
-            self.cached_block_lens.unsafe_ptr()
-            .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
-            self.cached_tokens.unsafe_ptr()
-            .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            Span(self.cached_block_starts).as_imm(),
+            Span(self.cached_block_lens).as_imm(),
+            Span(self.cached_tokens).as_imm(),
             0,
             num_blocks,
         )
-        var builder = _Stage2Builder[strict, bytes.origin](bytes, cur^)
+        var builder = _Stage2Builder[strict](bytes, cur^)
         if not builder.parse_document():
             return .Err(builder.format_error())
         return .Ok(builder^.into_tape())
@@ -775,10 +820,8 @@ struct GpuTomlParser(Movable, not RegisterPassable):
         var mapped_file = MappedFile(path)
         var raw_bytes = mapped_file.bytes()
         comptime if case .Eager = mode:
-            var res = self._parse_tape_gpu[True](raw_bytes, force_gpu)
-            if case .Err(_) = res:
-                raise res^.unsafe_take_error()
-            var doc = _materialize(raw_bytes, res^.unsafe_take_value())
+            var tape = self._parse_tape_gpu[True](raw_bytes, force_gpu).take()
+            var doc = _materialize(raw_bytes, tape^)
             _ = mapped_file^
             return TomlFile[mode](
                 rebind_var[TomlDocument[mode, ImmUntrackedOrigin]](doc^),
@@ -786,11 +829,10 @@ struct GpuTomlParser(Movable, not RegisterPassable):
             )
         else:
             comptime strict = mode != Mode.Trusted
-            var res = self._parse_tape_gpu[strict](raw_bytes, force_gpu)
-            if case .Err(_) = res:
-                raise res^.unsafe_take_error()
             var nodes, key_index, array_slots = (
-                res^.unsafe_take_value().into_parts()
+                self._parse_tape_gpu[strict](raw_bytes, force_gpu)
+                .take()
+                .into_parts()
             )
             var untracked_bytes = Span[Byte, ImmUntrackedOrigin](
                 unsafe_ptr=raw_bytes.unsafe_ptr()
@@ -832,10 +874,8 @@ struct GpuTomlParser(Movable, not RegisterPassable):
         if not force_gpu and total_packed < self.min_gpu_bytes:
             for i in range(n_docs):
                 var sb = docs[i].as_bytes()
-                var tr = _parse_tape[True](sb)
-                if case .Err(_) = tr:
-                    raise tr^.unsafe_take_error()
-                out.append(_materialize(sb, tr^.unsafe_take_value()))
+                var tape = _parse_tape[True](sb).take()
+                out.append(_materialize(sb, tape^))
             return out^
 
         self.cached_packed_bytes.reserve(total_packed)
@@ -855,59 +895,33 @@ struct GpuTomlParser(Movable, not RegisterPassable):
             for p in range(off + blen, slot_end):
                 c_base[unsafe_offset=p] = UInt8(ord("\n"))
 
-        var packed_input = Span[Byte, ImmUntrackedOrigin](
-            unsafe_ptr=self.cached_packed_bytes.unsafe_ptr()
-            .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
-            length=total_packed,
-        )
-
-        var num_blocks = self._run_stage1_gpu[True](packed_input)
+        var packed_span = self.cached_packed_bytes[:].as_imm()
+        var num_blocks = self._run_stage1_gpu[True](packed_span)
         if num_blocks < 0:
             for i in range(n_docs):
                 var sb = docs[i].as_bytes()
-                var tr = _parse_tape[True](sb)
-                if case .Err(_) = tr:
-                    raise tr^.unsafe_take_error()
-                out.append(_materialize(sb, tr^.unsafe_take_value()))
+                var tape = _parse_tape[True](sb).take()
+                out.append(_materialize(sb, tape^))
             return out^
 
-        var packed_span = Span[Byte, ImmUntrackedOrigin](
-            unsafe_ptr=self.cached_packed_bytes.unsafe_ptr()
-            .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
-            length=total_packed,
-        )
-        var bs_ptr = (
-            self.cached_block_starts.unsafe_ptr()
-            .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin]()
-        )
-        var bl_ptr = (
-            self.cached_block_lens.unsafe_ptr()
-            .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin]()
-        )
-        var toks_ptr = (
-            self.cached_tokens.unsafe_ptr()
-            .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin]()
-        )
+        var bs_span = Span(self.cached_block_starts).as_imm()
+        var bl_span = Span(self.cached_block_lens).as_imm()
+        var toks_span = Span(self.cached_tokens).as_imm()
 
         for i in range(n_docs):
             var off = doc_starts[i]
             var blen = doc_lens[i]
             var sb = docs[i].as_bytes()
             if blen == 0:
-                var tr = _parse_tape[True](sb)
-                out.append(_materialize(sb, tr^.unsafe_take_value()))
+                var tape = _parse_tape[True](sb).take()
+                out.append(_materialize(sb, tape^))
                 continue
             var b_start = off // GPU_BYTES_PER_BLOCK
             var b_end = ceildiv(off + blen, GPU_BYTES_PER_BLOCK)
             var cur = _CachedBlockCursor(
-                bs_ptr, bl_ptr, toks_ptr, b_start, b_end
+                bs_span, bl_span, toks_span, b_start, b_end
             )
-            var builder = _Stage2Builder[True, ImmUntrackedOrigin](
+            var builder = _Stage2Builder[True](
                 packed_span, cur^, off, off + blen
             )
             if not builder.parse_document():

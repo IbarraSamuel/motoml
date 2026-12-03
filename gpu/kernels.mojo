@@ -197,7 +197,7 @@ def _step_single_state(s: UInt8) -> UInt8:
 @always_inline
 def _load_block_smem_with_halos(
     g_ptr: ImmPointer[UInt8, _],
-    s_raw: MutPointer[UInt8, _, address_space=AddressSpace.SHARED],
+    s_raw: MutPointer[UInt8, _, address_space=AddressSpace.shared],
     b_idx: Int,
     l_tid: Int,
     n: Int,
@@ -233,7 +233,7 @@ def _load_block_smem_with_halos(
 
 @always_inline
 def _compute_chunk_fst_smem(
-    s_body: ImmPointer[UInt8, _, address_space=AddressSpace.SHARED],
+    s_body: ImmPointer[UInt8, _, address_space=AddressSpace.shared],
     local_start: Int,
     local_end: Int,
     local_doc_limit: Int,
@@ -324,7 +324,7 @@ def _compute_chunk_fst_smem(
 
 @always_inline
 def _validate_utf8_smem(
-    s_body: ImmPointer[UInt8, _, address_space=AddressSpace.SHARED],
+    s_body: ImmPointer[UInt8, _, address_space=AddressSpace.shared],
     local_start: Int,
     local_end: Int,
     local_doc_limit: Int,
@@ -669,13 +669,13 @@ def fst_and_utf8_kernel[
     var block_base = b_idx * GPU_BYTES_PER_BLOCK
 
     var smem_data = stack_allocation[
-        DType.uint8, address_space=AddressSpace.SHARED
+        DType.uint8, address_space=AddressSpace.shared
     ](row_major[GPU_SMEM_BYTES]())
     var s_lo = stack_allocation[
-        DType.uint32, address_space=AddressSpace.SHARED
+        DType.uint32, address_space=AddressSpace.shared
     ](row_major[GPU_BLOCK_THREADS]())
     var s_hi = stack_allocation[
-        DType.uint32, address_space=AddressSpace.SHARED
+        DType.uint32, address_space=AddressSpace.shared
     ](row_major[GPU_BLOCK_THREADS]())
     comptime assert (
         smem_data.flat_rank == 1 and s_lo.flat_rank == 1 and s_hi.flat_rank == 1
@@ -781,13 +781,13 @@ def scan_block_states_kernel[
     var nb = Int(num_blocks)
 
     var s_lo = stack_allocation[
-        DType.uint32, address_space=AddressSpace.SHARED
+        DType.uint32, address_space=AddressSpace.shared
     ](row_major[GPU_BLOCK_THREADS]())
     var s_hi = stack_allocation[
-        DType.uint32, address_space=AddressSpace.SHARED
+        DType.uint32, address_space=AddressSpace.shared
     ](row_major[GPU_BLOCK_THREADS]())
     var s_carry = stack_allocation[
-        DType.uint32, address_space=AddressSpace.SHARED
+        DType.uint32, address_space=AddressSpace.shared
     ](row_major[1]())
     comptime assert (
         s_lo.flat_rank == 1 and s_hi.flat_rank == 1 and s_carry.flat_rank == 1
@@ -891,7 +891,7 @@ def _record_tok[
 def _scan_or_emit_smem32[
     strict: Bool, emit_global: Bool
 ](
-    s_body: ImmPointer[UInt8, _, address_space=AddressSpace.SHARED],
+    s_body: ImmPointer[UInt8, _, address_space=AddressSpace.shared],
     g_ptr: ImmPointer[UInt8, _],
     local_start: Int,
     local_end: Int,
@@ -1367,13 +1367,13 @@ def tokenize_compact_kernel[
     var block_base = b_idx * GPU_BYTES_PER_BLOCK
 
     var smem_data = stack_allocation[
-        DType.uint8, address_space=AddressSpace.SHARED
+        DType.uint8, address_space=AddressSpace.shared
     ](row_major[GPU_SMEM_BYTES]())
     var s_counts = stack_allocation[
-        DType.uint32, address_space=AddressSpace.SHARED
+        DType.uint32, address_space=AddressSpace.shared
     ](row_major[GPU_BLOCK_THREADS]())
     var s_block_base = stack_allocation[
-        DType.uint32, address_space=AddressSpace.SHARED
+        DType.uint32, address_space=AddressSpace.shared
     ](row_major[1]())
     comptime assert (
         smem_data.flat_rank == 1

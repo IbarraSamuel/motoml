@@ -51,13 +51,17 @@ struct _Tok32(Copyable, ImplicitlyCopyable, Movable, TrivialRegisterPassable):
         return Int(self.raw >> 25)
 
 
-struct _CachedBlockCursor(Movable, not RegisterPassable):
+struct _CachedBlockCursor[
+    starts_origin: ImmOrigin,
+    lens_origin: ImmOrigin,
+    toks_origin: ImmOrigin,
+](Movable, not RegisterPassable):
     """Zero-copy sequential cursor across L1/L2-cached 32-bit `UInt32` GPU token blocks.
     """
 
-    var block_starts: ImmPointer[UInt32, ImmUntrackedOrigin]
-    var block_lens: ImmPointer[UInt32, ImmUntrackedOrigin]
-    var tokens: ImmPointer[UInt32, ImmUntrackedOrigin]
+    var block_starts: ImmPointer[UInt32, Self.starts_origin]
+    var block_lens: ImmPointer[UInt32, Self.lens_origin]
+    var tokens: ImmPointer[UInt32, Self.toks_origin]
     var end_block: Int
     var cur_block: Int
     var cur_byte_base: Int
@@ -67,15 +71,15 @@ struct _CachedBlockCursor(Movable, not RegisterPassable):
     @always_inline
     def __init__(
         out self,
-        block_starts: ImmPointer[UInt32, ImmUntrackedOrigin],
-        block_lens: ImmPointer[UInt32, ImmUntrackedOrigin],
-        tokens: ImmPointer[UInt32, ImmUntrackedOrigin],
+        block_starts: Span[UInt32, Self.starts_origin],
+        block_lens: Span[UInt32, Self.lens_origin],
+        tokens: Span[UInt32, Self.toks_origin],
         start_block: Int,
         end_block: Int,
     ):
-        self.block_starts = block_starts
-        self.block_lens = block_lens
-        self.tokens = tokens
+        self.block_starts = block_starts.unsafe_ptr()
+        self.block_lens = block_lens.unsafe_ptr()
+        self.tokens = tokens.unsafe_ptr()
         self.end_block = end_block
         self.cur_block = start_block
         self.cur_byte_base = start_block * GPU_BYTES_PER_BLOCK
@@ -116,9 +120,13 @@ struct _CachedBlockCursor(Movable, not RegisterPassable):
         return _Tok32(abs_s, r)
 
 
-struct _Stage2Builder[strict: Bool, origin: ImmOrigin](
-    Movable, not RegisterPassable
-):
+struct _Stage2Builder[
+    strict: Bool,
+    origin: ImmOrigin,
+    starts_origin: ImmOrigin,
+    lens_origin: ImmOrigin,
+    toks_origin: ImmOrigin,
+](Movable, not RegisterPassable):
     """Builds `motoml` `_ParsedTape` from L1/L2-cached 32-bit `UInt32` token blocks.
     """
 
@@ -126,7 +134,9 @@ struct _Stage2Builder[strict: Bool, origin: ImmOrigin](
     var ptr: Pointer[Byte, Self.origin]
     var doc_offset: Int
     var doc_end: Int
-    var cur: _CachedBlockCursor
+    var cur: _CachedBlockCursor[
+        Self.starts_origin, Self.lens_origin, Self.toks_origin
+    ]
     var nodes: List[Node]
     var key_index: KeyIndex
     var array_slots: List[UInt32]
@@ -138,7 +148,9 @@ struct _Stage2Builder[strict: Bool, origin: ImmOrigin](
     def __init__(
         out self,
         data: Span[Byte, Self.origin],
-        var cur: _CachedBlockCursor,
+        var cur: _CachedBlockCursor[
+            Self.starts_origin, Self.lens_origin, Self.toks_origin
+        ],
         doc_offset: Int = 0,
         doc_end: Int = 0,
     ):
@@ -177,13 +189,19 @@ struct _Stage2Builder[strict: Bool, origin: ImmOrigin](
             _ = self._next()
 
     @inline(.never)
-    def _fail(mut self, msg: StaticString, abs_off: Int) -> Bool:
+    def _fail(mut self, msg: StaticString, abs_off: Int) -> Bool __accesses(
+        mut self.err_msg, mut self.err_offset, imm self.doc_offset
+    ):
         self.err_msg = msg
         self.err_offset = abs_off - self.doc_offset
         return False
 
     @inline(.never)
-    def _fail_node(mut self, msg: StaticString, abs_off: Int) -> UInt32:
+    def _fail_node(
+        mut self, msg: StaticString, abs_off: Int
+    ) -> UInt32 __accesses(
+        mut self.err_msg, mut self.err_offset, imm self.doc_offset
+    ):
         self.err_msg = msg
         self.err_offset = abs_off - self.doc_offset
         return NO_NODE
