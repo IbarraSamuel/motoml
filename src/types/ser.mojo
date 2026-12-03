@@ -1,4 +1,13 @@
-"""High-throughput compile-time reflection TOML 1.1 serializer (`to_toml`, `write_toml`)."""
+"""High-throughput compile-time reflection TOML 1.1 serializer (`to_toml`, `write_toml`).
+
+Credits:
+- Direct-to-`String` unchecked buffer writing and compile-time pre-formatted
+  key tokens inspired by Stephen Berry's Glaze
+  (https://github.com/stephenberry/glaze, MIT).
+- Speculative 16-byte SIMD copy-while-escaping with a 256-entry escape LUT
+  inspired by ByteDance's sonic-rs (https://github.com/cloudwego/sonic-rs,
+  Apache-2.0).
+"""
 
 from std.builtin._enum import __Union
 from std.builtin.enum_like import EnumLike

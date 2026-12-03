@@ -517,6 +517,22 @@ if motoml.has_gpu():
 
 ---
 
+## Acknowledgments & Credits
+
+`motoml` builds on ideas and permissively licensed algorithms from several open-source projects and publications, including:
+
+- **simdjson & simdutf** (Geoff Langdale, Daniel Lemire, John Keiser) — vectorized Keiser-Lemire SIMD UTF-8 validation and Mushtak-Lemire 128-bit float conversion
+- **fast_float** (Daniel Lemire, Michael Eisel, Noble Mushtak, Johnny Lee; William D. Clinger) — Clinger + Eisel-Lemire `Float64` parsing and SWAR 4/8-digit decimal parsing
+- **Dragonbox** (Junekey Jeon) — shortest round-trip binary64-to-decimal float formatting
+- **EmberJson** (Brian Grenier) — Mojo SIMD shuffle/saturating-sub and comptime-interpreter guard patterns
+- **Glaze** (Stephen Berry) & **sonic-rs** (ByteDance / CloudWeGo) — direct-to-`String` buffer writing, compile-time pre-formatted key tokens, and speculative 16-byte SIMD copy-while-escaping
+- **yyjson** (YaoYuan), **jeaiii** (James Anhalt), & Andrei Alexandrescu — division-free 8-digit integer formatting with two-digit LUTs
+- **toml-test** (Martin Tournoij & contributors) — official TOML 1.1 compliance test suite
+
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full attributions, citations, and licenses.
+
+---
+
 ## License
 
-This project is licensed under the Apache 2.0 License.
+This project is licensed under the Apache 2.0 License. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

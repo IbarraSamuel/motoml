@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Fast, spec-compliant TOML 1.1 parser, lazy view, and serializer for Mojo and Python."
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 authors = [{ name = "Samuel Ibarra", email = "ing.samuelibarra@gmail.com" }]
 requires-python = ">=3.13"
 keywords = [
@@ -81,6 +81,7 @@ include = [
     "/README.md",
     "/CHANGELOG.md",
     "/LICENSE",
+    "/THIRD_PARTY_NOTICES.md",
     "/src/**",
     "/gpu/**",
     "/python/**",

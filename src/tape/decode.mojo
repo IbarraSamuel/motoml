@@ -1,4 +1,12 @@
-"""TOML 1.1 scalar and string validators and decoders."""
+"""TOML 1.1 scalar and string validators and decoders.
+
+Credits:
+- IEEE-754 `Float64` decoding uses Clinger + Eisel-Lemire + Mushtak-Lemire
+  128-bit conversion (`fast_float`) and Johnny Lee & Daniel Lemire's SWAR
+  4/8-digit ASCII decimal parsing.
+- Speculative 16-byte SIMD copy-while-unescaping inspired by ByteDance's
+  sonic-rs (https://github.com/cloudwego/sonic-rs, Apache-2.0).
+"""
 
 from std.builtin.globals import global_constant
 from std.collections import Array, Span
