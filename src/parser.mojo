@@ -374,7 +374,7 @@ def toml_to_tagged_json[
     mode: Mode = Mode.Strict,
 ](content: StringSpan) raises -> String:
     """Parse TOML text and serialize it as `toml-test` tagged JSON."""
-    var out = String()
+    var out = String(capacity_bytes=max(256, content.byte_length() * 3))
     comptime if mode == Mode.Eager:
         var doc = parse_toml[Mode.Eager](content)
         doc.to_json(out)

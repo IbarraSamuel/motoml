@@ -1,8 +1,15 @@
-"""High-throughput buffered `toml-test` tagged JSON serialization and SIMD JSON escaping."""
+"""High-throughput direct-buffer `toml-test` tagged JSON serialization and SIMD JSON escaping.
 
-from std.bit import count_trailing_zeros
+Credits:
+- Direct-to-`String` unchecked buffer writing, speculative SIMD copy-while-escaping,
+  and 256-entry escape lookup table inspired by Stephen Berry's Glaze
+  (https://github.com/stephenberry/glaze, MIT) and ByteDance's sonic-rs
+  (https://github.com/cloudwego/sonic-rs, Apache-2.0).
+"""
+
+from std.builtin.globals import global_constant
 from std.collections import Array, Span
-from std.memory import Pointer, bitcast, pack_bits, unsafe_memcpy
+from std.memory import ImmPointer, MutPointer, Pointer, bitcast, unsafe_memcpy
 from ..mode import Mode
 from ..tape.decode import (
     _ESC_SIMPLE_TABLE,
@@ -20,6 +27,14 @@ from ..tape.decode import (
     decode_time,
     decode_time_unchecked,
 )
+from ..tape.fmt_num import (
+    MAX_FLOAT_BYTES,
+    MAX_INT_BYTES,
+    format_float_toml,
+    format_i64,
+    format_u64,
+)
+from ..tape.lexer import _first_match_16_nonzero
 from ..tape.node import NO_NODE, Node, NodeFlags
 from .store import _Store
 from .tempo import (
@@ -34,53 +49,127 @@ from .tempo import (
 comptime _HEX_LOWER: StaticString = "0123456789abcdef"
 
 
+def _build_json_esc_lut() -> Array[Byte, 256]:
+    """256-entry JSON escape LUT: 0 = plain, 1 = \\u00XX, else 2nd escape byte.
+    """
+    var lut = Array[Byte, 256](fill=0)
+    for i in range(32):
+        lut[i] = Byte(1)
+    lut[0x08] = Byte(ord("b"))
+    lut[0x09] = Byte(ord("t"))
+    lut[0x0A] = Byte(ord("n"))
+    lut[0x0C] = Byte(ord("f"))
+    lut[0x0D] = Byte(ord("r"))
+    lut[ord('"')] = Byte(ord('"'))
+    lut[ord("\\")] = Byte(ord("\\"))
+    return lut^
+
+
+comptime _JSON_ESC_LUT = _build_json_esc_lut()
+
+
 struct _JsonBufWriter[W: Writer, w_origin: MutOrigin](
     Movable, not RegisterPassable, Writer
 ):
-    """4 KB stack-buffered JSON writer minimizing calls into generic `Writer`.
+    """High-throughput serializer buffer.
+
+    When `W == String`, writes directly into the destination `String`'s raw
+    backing buffer (zero intermediate copy, zero flushes). For arbitrary custom
+    `Writer` implementations, batches writes through a 4 KB stack buffer.
     """
 
     comptime CAP = 4096
+    comptime _IS_STRING = Self.W == String
+    comptime _STACK_CAP = 1 if Self._IS_STRING else 4096
 
     var w: Pointer[Self.W, Self.w_origin]
-    var buf: Array[Byte, 4096]
+    var buf: Array[Byte, Self._STACK_CAP]
+    var sptr: MutPointer[Byte, MutUntrackedOrigin]
     var pos: Int
+    var cap: Int
+    var start_pos: Int
 
     @always_inline
-    def __init__(out self, ref[Self.w_origin] w: Self.W):
+    def __init__(out self, ref[Self.w_origin] w: Self.W, initial_hint: Int = 0):
         self.w = Pointer(to=w)
-        self.buf = Array[Byte, 4096](uninitialized=True)
-        self.pos = 0
+        self.buf = Array[Byte, Self._STACK_CAP](uninitialized=True)
+        comptime if Self._IS_STRING:
+            ref s = Pointer(to=w).unsafe_bitcast[String]()[]
+            var sp = s.byte_length()
+            var init_cap = max(s.capacity_bytes(), max(sp + initial_hint, 256))
+            self.sptr = s.unsafe_ptr_mut(init_cap).unsafe_origin_cast[
+                MutUntrackedOrigin
+            ]()
+            self.pos = sp
+            self.start_pos = sp
+            self.cap = s.capacity_bytes()
+        else:
+            self.sptr = self.buf.unsafe_ptr().unsafe_origin_cast[
+                MutUntrackedOrigin
+            ]()
+            self.pos = 0
+            self.start_pos = 0
+            self.cap = Self.CAP
+
+    @always_inline
+    def dst_ptr(mut self) -> MutPointer[Byte, MutUntrackedOrigin]:
+        comptime if Self._IS_STRING:
+            return self.sptr
+        else:
+            return self.buf.unsafe_ptr().unsafe_origin_cast[
+                MutUntrackedOrigin
+            ]()
+
+    @always_inline
+    def has_written(self) -> Bool:
+        return self.pos > self.start_pos
 
     @inline(.never)
+    def _grow_string(mut self, needed: Int):
+        comptime if Self._IS_STRING:
+            ref s = self.w.unsafe_bitcast[String]()[]
+            s.resize(unsafe_uninit_length=self.pos)
+            var new_cap = max(self.cap * 2, self.pos + needed + 256)
+            self.sptr = s.unsafe_ptr_mut(new_cap).unsafe_origin_cast[
+                MutUntrackedOrigin
+            ]()
+            self.cap = s.capacity_bytes()
+
+    @always_inline
     def flush(mut self):
-        if self.pos > 0:
-            self.w[].write_string(
-                StringSpan(
-                    unsafe_from_utf8=Span(
-                        unsafe_ptr=self.buf.unsafe_ptr(), length=self.pos
+        comptime if Self._IS_STRING:
+            ref s = self.w.unsafe_bitcast[String]()[]
+            s.resize(unsafe_uninit_length=self.pos)
+        else:
+            if self.pos > 0:
+                self.w[].write_string(
+                    StringSpan(
+                        unsafe_from_utf8=Span(
+                            unsafe_ptr=self.buf.unsafe_ptr(), length=self.pos
+                        )
                     )
                 )
-            )
-            self.pos = 0
+                self.pos = 0
 
     @always_inline
     def ensure(mut self, extra: Int):
-        if self.pos + extra > Self.CAP:
-            self.flush()
+        comptime if Self._IS_STRING:
+            if self.pos + extra > self.cap:
+                self._grow_string(extra)
+        else:
+            if self.pos + extra > Self.CAP:
+                self.flush()
 
     @always_inline
     def put_byte(mut self, b: Byte):
-        if self.pos == Self.CAP:
-            self.flush()
-        self.buf.unsafe_ptr()[unsafe_offset=self.pos] = b
+        self.ensure(1)
+        self.dst_ptr()[unsafe_offset=self.pos] = b
         self.pos += 1
 
     @always_inline
     def put_2bytes(mut self, b0: Byte, b1: Byte):
-        if self.pos + 2 > Self.CAP:
-            self.flush()
-        var p = self.buf.unsafe_ptr().unsafe_offset(self.pos)
+        self.ensure(2)
+        var p = self.dst_ptr().unsafe_offset(self.pos)
         p[unsafe_offset=0] = b0
         p[unsafe_offset=1] = b1
         self.pos += 2
@@ -89,35 +178,40 @@ struct _JsonBufWriter[W: Writer, w_origin: MutOrigin](
     def put_bytes(mut self, src: ImmPointer[Byte, _], n: Int):
         if n <= 0:
             return
-        if self.pos + n <= Self.CAP:
+        comptime if Self._IS_STRING:
+            self.ensure(n)
             unsafe_memcpy(
-                dest=self.buf.unsafe_ptr().unsafe_offset(self.pos),
-                src=src,
-                count=n,
+                dest=self.sptr.unsafe_offset(self.pos), src=src, count=n
             )
             self.pos += n
-            return
-        self.flush()
-        if n >= 512:
-            self.w[].write_string(
-                StringSpan(unsafe_from_utf8=Span(unsafe_ptr=src, length=n))
-            )
         else:
-            unsafe_memcpy(dest=self.buf.unsafe_ptr(), src=src, count=n)
-            self.pos = n
+            if self.pos + n <= Self.CAP:
+                unsafe_memcpy(
+                    dest=self.buf.unsafe_ptr().unsafe_offset(self.pos),
+                    src=src,
+                    count=n,
+                )
+                self.pos += n
+                return
+            self.flush()
+            if n >= 512:
+                self.w[].write_string(
+                    StringSpan(unsafe_from_utf8=Span(unsafe_ptr=src, length=n))
+                )
+            else:
+                unsafe_memcpy(dest=self.buf.unsafe_ptr(), src=src, count=n)
+                self.pos = n
 
     @always_inline
     def put_lit[s: StaticString](mut self):
         comptime N = s.byte_length()
-        if self.pos + N > Self.CAP:
-            self.flush()
-        var lit_s: StaticString = materialize[s]()
-        unsafe_memcpy(
-            dest=self.buf.unsafe_ptr().unsafe_offset(self.pos),
-            src=lit_s.unsafe_ptr(),
-            count=N,
-        )
-        self.pos += N
+        comptime if N == 0:
+            return
+        elif N == 1:
+            self.put_byte(s.as_bytes()[0])
+        else:
+            var lit_s: StaticString = materialize[s]()
+            self.put_bytes(lit_s.unsafe_ptr(), N)
 
     @always_inline
     def write_string(mut self, string: StringSpan):
@@ -125,77 +219,63 @@ struct _JsonBufWriter[W: Writer, w_origin: MutOrigin](
         self.put_bytes(sb.unsafe_ptr(), len(sb))
 
     @always_inline
+    def put_bool(mut self, v: Bool):
+        self.ensure(5)
+        var p = self.dst_ptr().unsafe_offset(self.pos)
+        if v:
+            p.unsafe_store[width=4](
+                0, bitcast[DType.uint8, 4](UInt32(0x65757274))
+            )
+            self.pos += 4
+        else:
+            p.unsafe_store[width=4](
+                0, bitcast[DType.uint8, 4](UInt32(0x736C6166))
+            )
+            p[unsafe_offset=4] = Byte(ord("e"))
+            self.pos += 5
+
+    @always_inline
     def put_int(mut self, val: Int):
-        """Format a 64-bit signed integer directly into the buffer using 2-digit pair lookups.
+        """Format a 64-bit signed integer directly into the buffer via division-free jeaiii/yyjson itoa.
         """
-        self.ensure(24)
-        var p = self.buf.unsafe_ptr()
-        if val == 0:
-            p[unsafe_offset=self.pos] = Byte(ord("0"))
-            self.pos += 1
-            return
-
-        var u: UInt64
-        if val < 0:
-            p[unsafe_offset=self.pos] = Byte(ord("-"))
-            self.pos += 1
-            if val == Int(-9223372036854775807 - 1):
-                u = UInt64(0x8000000000000000)
-            else:
-                u = UInt64(-val)
-        else:
-            u = UInt64(val)
-
-        var tmp = Array[Byte, 20](uninitialized=True)
-        var tp = tmp.unsafe_ptr()
-        var ti = 20
-        var dp = _DIGIT_PAIRS.unsafe_ptr()
-        while u >= 100:
-            var q = u // 100
-            var r = Int(u - q * 100) * 2
-            u = q
-            ti -= 2
-            tp[unsafe_offset=ti] = dp[unsafe_offset=r]
-            tp[unsafe_offset=ti + 1] = dp[unsafe_offset=r + 1]
-        if u < 10:
-            ti -= 1
-            tp[unsafe_offset=ti] = Byte(ord("0")) + Byte(u)
-        else:
-            var r = Int(u) * 2
-            ti -= 2
-            tp[unsafe_offset=ti] = dp[unsafe_offset=r]
-            tp[unsafe_offset=ti + 1] = dp[unsafe_offset=r + 1]
-
-        var digits_n = 20 - ti
-        unsafe_memcpy(
-            dest=p.unsafe_offset(self.pos),
-            src=tp.unsafe_offset(ti),
-            count=digits_n,
+        self.ensure(MAX_INT_BYTES)
+        self.pos += format_i64(
+            Int64(val), self.dst_ptr().unsafe_offset(self.pos)
         )
-        self.pos += digits_n
+
+    @always_inline
+    def put_u64(mut self, val: UInt64):
+        """Format an unsigned 64-bit integer directly into the buffer."""
+        self.ensure(MAX_INT_BYTES)
+        self.pos += format_u64(val, self.dst_ptr().unsafe_offset(self.pos))
+
+    @always_inline
+    def put_float[
+        dtype: DType = DType.float64
+    ](mut self, val: Scalar[dtype]) where (
+        dtype == DType.float64 or dtype == DType.float32
+    ):
+        """Format an IEEE-754 float directly into the buffer via native UInt128 Dragonbox.
+        """
+        self.ensure(MAX_FLOAT_BYTES)
+        self.pos += format_float_toml[dtype](
+            val, self.dst_ptr().unsafe_offset(self.pos)
+        )
 
 
 @always_inline
 def _put_json_special_byte[W: Writer](b: Byte, mut bw: _JsonBufWriter[W, _]):
     """Write the JSON escape sequence for `\"`, `\\`, or any byte `< 0x20`."""
-    if b == Byte(ord('"')):
-        bw.put_2bytes(Byte(ord("\\")), Byte(ord('"')))
-    elif b == Byte(ord("\\")):
-        bw.put_2bytes(Byte(ord("\\")), Byte(ord("\\")))
-    elif b == Byte(ord("\n")):
-        bw.put_2bytes(Byte(ord("\\")), Byte(ord("n")))
-    elif b == Byte(ord("\r")):
-        bw.put_2bytes(Byte(ord("\\")), Byte(ord("r")))
-    elif b == Byte(ord("\t")):
-        bw.put_2bytes(Byte(ord("\\")), Byte(ord("t")))
-    elif b == Byte(ord("\b")):
-        bw.put_2bytes(Byte(ord("\\")), Byte(ord("b")))
-    elif b == Byte(ord("\x0c")):
-        bw.put_2bytes(Byte(ord("\\")), Byte(ord("f")))
+    bw.ensure(6)
+    var p = bw.dst_ptr().unsafe_offset(bw.pos)
+    ref lut = global_constant[_JSON_ESC_LUT]()
+    var esc = lut[Int(b)]
+    if esc > 1:
+        p[unsafe_offset=0] = Byte(ord("\\"))
+        p[unsafe_offset=1] = esc
+        bw.pos += 2
     else:
-        bw.ensure(6)
         var hex = _HEX_LOWER.unsafe_ptr()
-        var p = bw.buf.unsafe_ptr().unsafe_offset(bw.pos)
         p[unsafe_offset=0] = Byte(ord("\\"))
         p[unsafe_offset=1] = Byte(ord("u"))
         p[unsafe_offset=2] = Byte(ord("0"))
@@ -213,20 +293,103 @@ def _put_json_codepoint[W: Writer](cp: UInt32, mut bw: _JsonBufWriter[W, _]):
         _put_json_special_byte(Byte(cp), bw)
     else:
         bw.ensure(4)
-        bw.pos = _encode_utf8_codepoint(cp, bw.buf.unsafe_ptr(), bw.pos)
+        bw.pos = _encode_utf8_codepoint(cp, bw.dst_ptr(), bw.pos)
+
+
+@always_inline
+def _put_json_escaped_chunk_unchecked[
+    W: Writer
+](
+    ptr: ImmPointer[Byte, _],
+    start: Int,
+    end: Int,
+    mut bw: _JsonBufWriter[W, _],
+):
+    """Speculative 16-byte SIMD copy-while-escaping into pre-ensured direct buffer.
+    """
+    var dst = bw.dst_ptr()
+    var op = bw.pos
+    var i = start
+    ref lut = global_constant[_JSON_ESC_LUT]()
+    var hex = _HEX_LOWER.unsafe_ptr()
+    comptime W_SIMD = 16
+
+    while i + W_SIMD <= end:
+        var v = ptr.unsafe_load[width=W_SIMD](i)
+        dst.unsafe_store[width=W_SIMD](op, v)
+        var stop = (
+            v.eq(Byte(ord('"'))) | v.eq(Byte(ord("\\"))) | v.lt(Byte(0x20))
+        )
+        if not any(stop):
+            i += W_SIMD
+            op += W_SIMD
+            continue
+        var idx = _first_match_16_nonzero(stop)
+        i += idx
+        op += idx
+        var b = ptr[unsafe_offset=i]
+        var esc = lut[Int(b)]
+        if esc > 1:
+            dst[unsafe_offset=op] = Byte(ord("\\"))
+            dst[unsafe_offset=op + 1] = esc
+            op += 2
+        else:
+            dst[unsafe_offset=op] = Byte(ord("\\"))
+            dst[unsafe_offset=op + 1] = Byte(ord("u"))
+            dst[unsafe_offset=op + 2] = Byte(ord("0"))
+            dst[unsafe_offset=op + 3] = Byte(ord("0"))
+            dst[unsafe_offset=op + 4] = hex[unsafe_offset=Int(b >> 4)]
+            dst[unsafe_offset=op + 5] = hex[unsafe_offset=Int(b & 0x0F)]
+            op += 6
+        i += 1
+
+    while i < end:
+        var b = ptr[unsafe_offset=i]
+        var esc = lut[Int(b)]
+        if esc == 0:
+            dst[unsafe_offset=op] = b
+            op += 1
+        elif esc > 1:
+            dst[unsafe_offset=op] = Byte(ord("\\"))
+            dst[unsafe_offset=op + 1] = esc
+            op += 2
+        else:
+            dst[unsafe_offset=op] = Byte(ord("\\"))
+            dst[unsafe_offset=op + 1] = Byte(ord("u"))
+            dst[unsafe_offset=op + 2] = Byte(ord("0"))
+            dst[unsafe_offset=op + 3] = Byte(ord("0"))
+            dst[unsafe_offset=op + 4] = hex[unsafe_offset=Int(b >> 4)]
+            dst[unsafe_offset=op + 5] = hex[unsafe_offset=Int(b & 0x0F)]
+            op += 6
+        i += 1
+
+    bw.pos = op
 
 
 @always_inline
 def _put_json_escaped_bytes[
     W: Writer
 ](bytes: Span[Byte, _], mut bw: _JsonBufWriter[W, _]):
-    """Stream UTF-8 bytes into `bw` with JSON escaping using a 16-byte SIMD scan.
+    """Stream UTF-8 bytes into `bw` with JSON escaping using speculative 16-byte SIMD.
     """
     var n = len(bytes)
     var ptr = bytes.unsafe_ptr()
+
+    comptime if W == String:
+        if n <= 2048:
+            bw.ensure(n * 6 + 16)
+            _put_json_escaped_chunk_unchecked(ptr, 0, n, bw)
+            return
+        var off = 0
+        while off < n:
+            var end = min(n, off + 2048)
+            bw.ensure((end - off) * 6 + 16)
+            _put_json_escaped_chunk_unchecked(ptr, off, end, bw)
+            off = end
+        return
+
     var i = 0
     comptime W_SIMD = 16
-
     while i < n:
         var chunk_start = i
         while i + W_SIMD <= n:
@@ -235,13 +398,14 @@ def _put_json_escaped_bytes[
             if not any(stop):
                 i += W_SIMD
                 continue
-            i += Int(count_trailing_zeros(pack_bits(stop)))
+            i += _first_match_16_nonzero(stop)
             break
-        while i < n:
-            var b = ptr[unsafe_offset=i]
-            if b == Byte(ord('"')) or b == Byte(ord("\\")) or b < 0x20:
-                break
-            i += 1
+        if i + W_SIMD > n:
+            while i < n:
+                var b = ptr[unsafe_offset=i]
+                if b == Byte(ord('"')) or b == Byte(ord("\\")) or b < 0x20:
+                    break
+                i += 1
         if i > chunk_start:
             bw.put_bytes(ptr.unsafe_offset(chunk_start), i - chunk_start)
         if i >= n:
@@ -275,13 +439,14 @@ def _put_toml_string_as_json_impl[
             if not any(stop):
                 i += W_SIMD
                 continue
-            i += Int(count_trailing_zeros(pack_bits(stop)))
+            i += _first_match_16_nonzero(stop)
             break
-        while i < n:
-            var b = ptr[unsafe_offset=i]
-            if b == Byte(ord('"')) or b == Byte(ord("\\")) or b < 0x20:
-                break
-            i += 1
+        if i + W_SIMD > n:
+            while i < n:
+                var b = ptr[unsafe_offset=i]
+                if b == Byte(ord('"')) or b == Byte(ord("\\")) or b < 0x20:
+                    break
+                i += 1
         if i > chunk_start:
             bw.put_bytes(ptr.unsafe_offset(chunk_start), i - chunk_start)
         if i >= n:
@@ -516,7 +681,7 @@ def _write_node_as_json_buf[
         case .Float:
             bw.put_lit['{"type": "float", "value": "']()
             comptime if case .Eager = mode:
-                bw.write(_eager_float(node))
+                bw.put_float(_eager_float(node))
             else:
                 var r_ptr = doc_ptr.unsafe_offset(Int(node.start))
                 var r_len = Int(node.len)
@@ -530,9 +695,9 @@ def _write_node_as_json_buf[
                             r_ptr.unsafe_offset(trim_plus), r_len - trim_plus
                         )
                     else:
-                        bw.write(decode_float_unchecked(raw, node.flags))
+                        bw.put_float(decode_float_unchecked(raw, node.flags))
                 else:
-                    bw.write(decode_float(raw).take())
+                    bw.put_float(decode_float(raw).take())
             bw.put_lit['"}']()
         case .NaN:
             bw.put_lit['{"type": "float", "value": "nan"}']()
@@ -574,7 +739,7 @@ def _write_node_as_json_buf[
             comptime if case .Eager = mode:
                 bw.ensure(10)
                 bw.pos = _format_date_buf(
-                    _eager_date(node), bw.buf.unsafe_ptr(), bw.pos
+                    _eager_date(node), bw.dst_ptr(), bw.pos
                 )
             else:
                 var r_ptr = doc_ptr.unsafe_offset(Int(node.start))
@@ -591,7 +756,7 @@ def _write_node_as_json_buf[
                 bw.ensure(24)
                 bw.pos = _format_time_buf(
                     store_ptr[].temporals[Int(node.start)].time,
-                    bw.buf.unsafe_ptr(),
+                    bw.dst_ptr(),
                     bw.pos,
                 )
             else:
@@ -605,13 +770,13 @@ def _write_node_as_json_buf[
                         bw.ensure(24)
                         bw.pos = _format_time_buf(
                             decode_time_unchecked(raw),
-                            bw.buf.unsafe_ptr(),
+                            bw.dst_ptr(),
                             bw.pos,
                         )
                 else:
                     bw.ensure(24)
                     bw.pos = _format_time_buf(
-                        decode_time(raw).take(), bw.buf.unsafe_ptr(), bw.pos
+                        decode_time(raw).take(), bw.dst_ptr(), bw.pos
                     )
             bw.put_lit['"}']()
         case .DateTime:
@@ -652,7 +817,7 @@ def _write_node_as_json_buf[
             else:
                 bw.put_lit['{"type": "datetime", "value": "']()
             bw.ensure(40)
-            bw.pos = _format_datetime_buf(dt, bw.buf.unsafe_ptr(), bw.pos)
+            bw.pos = _format_datetime_buf(dt, bw.dst_ptr(), bw.pos)
             bw.put_lit['"}']()
         case .Array:
             bw.put_byte(Byte(ord("[")))

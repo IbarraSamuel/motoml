@@ -1,17 +1,17 @@
 """High-throughput compile-time reflection TOML 1.1 serializer (`to_toml`, `write_toml`)."""
 
-from std.bit import count_trailing_zeros
 from std.builtin._enum import __Union
 from std.builtin.enum_like import EnumLike
+from std.builtin.globals import global_constant
 from std.builtin.rebind import downcast
 from std.builtin.tuple import __TupleLike
 from std.builtin.variadics import TypeList
 from std.collections import Array, Dict, List, Optional, Set, Span
-from std.memory import Pointer, pack_bits
+from std.collections.string.string_span import get_static_string
+from std.memory import ImmPointer, Pointer
 from std.utils import Variant
-from std.utils.numerics import isinf, isnan
 from ..result import Result
-from ..tape.lexer import CC_BARE, _CC_TABLE
+from ..tape.lexer import CC_BARE, _CC_TABLE, _first_match_16_nonzero
 from .attr import (
     _effective_case_name,
     _effective_field_name,
@@ -44,28 +44,105 @@ from .tempo import (
 # --- Low-level TOML string, key, and scalar writers ---
 
 
+def _build_toml_esc_lut() -> Array[Byte, 256]:
+    """256-entry TOML 1.1 escape LUT: 0 = plain, 1 = \\u00XX, else 2nd escape byte.
+    """
+    var lut = Array[Byte, 256](fill=0)
+    for i in range(32):
+        lut[i] = Byte(1)
+    lut[0x7F] = Byte(1)
+    lut[0x08] = Byte(ord("b"))
+    lut[0x09] = Byte(ord("t"))
+    lut[0x0A] = Byte(ord("n"))
+    lut[0x0C] = Byte(ord("f"))
+    lut[0x0D] = Byte(ord("r"))
+    lut[ord('"')] = Byte(ord('"'))
+    lut[ord("\\")] = Byte(ord("\\"))
+    return lut^
+
+
+comptime _TOML_ESC_LUT = _build_toml_esc_lut()
+
+
+def _format_toml_key_str(name: StaticString) -> String:
+    """Format a TOML key at compile time (bare if `[A-Za-z0-9_-]+`, else quoted).
+    """
+    var bytes = name.as_bytes()
+    var n = len(bytes)
+    var bare = n > 0
+    for i in range(n):
+        var b = bytes[i]
+        var ok = (
+            (b >= Byte(ord("a")) and b <= Byte(ord("z")))
+            or (b >= Byte(ord("A")) and b <= Byte(ord("Z")))
+            or (b >= Byte(ord("0")) and b <= Byte(ord("9")))
+            or b == Byte(ord("_"))
+            or b == Byte(ord("-"))
+        )
+        if not ok:
+            bare = False
+            break
+    if bare:
+        return String(name)
+    var hex = _HEX_LOWER.unsafe_ptr()
+    var out = String('"')
+    for i in range(n):
+        var b = bytes[i]
+        if b == Byte(ord('"')):
+            out += '\\"'
+        elif b == Byte(ord("\\")):
+            out += "\\\\"
+        elif b == Byte(ord("\n")):
+            out += "\\n"
+        elif b == Byte(ord("\r")):
+            out += "\\r"
+        elif b == Byte(ord("\t")):
+            out += "\\t"
+        elif b == Byte(0x08):
+            out += "\\b"
+        elif b == Byte(0x0C):
+            out += "\\f"
+        elif b < Byte(0x20) or b == Byte(0x7F):
+            var esc: Array[Byte, 6] = [
+                Byte(ord("\\")),
+                Byte(ord("u")),
+                Byte(ord("0")),
+                Byte(ord("0")),
+                hex[unsafe_offset=Int(b >> 4)],
+                hex[unsafe_offset=Int(b & 0x0F)],
+            ]
+            out += StringSpan(unsafe_from_utf8=Span(esc))
+        else:
+            var ch = b
+            out += StringSpan(
+                unsafe_from_utf8=Span(unsafe_ptr=Pointer(to=ch), length=1)
+            )
+    out += '"'
+    return out^
+
+
+def _toml_key_eq_static[name: StaticString]() -> StaticString:
+    return get_static_string[_format_toml_key_str(name) + " = "]()
+
+
+def _toml_key_empty_arr_static[name: StaticString]() -> StaticString:
+    return get_static_string[_format_toml_key_str(name) + " = []\n"]()
+
+
 @always_inline
 def _put_toml_special_byte[W: Writer](b: Byte, mut bw: _JsonBufWriter[W, _]):
     """Write the TOML 1.1 escape sequence for `\"`, `\\`, `< 0x20`, or `0x7F`.
     """
-    if b == Byte(ord('"')):
-        bw.put_2bytes(Byte(ord("\\")), Byte(ord('"')))
-    elif b == Byte(ord("\\")):
-        bw.put_2bytes(Byte(ord("\\")), Byte(ord("\\")))
-    elif b == Byte(ord("\n")):
-        bw.put_2bytes(Byte(ord("\\")), Byte(ord("n")))
-    elif b == Byte(ord("\r")):
-        bw.put_2bytes(Byte(ord("\\")), Byte(ord("r")))
-    elif b == Byte(ord("\t")):
-        bw.put_2bytes(Byte(ord("\\")), Byte(ord("t")))
-    elif b == Byte(ord("\b")):
-        bw.put_2bytes(Byte(ord("\\")), Byte(ord("b")))
-    elif b == Byte(ord("\x0c")):
-        bw.put_2bytes(Byte(ord("\\")), Byte(ord("f")))
+    bw.ensure(6)
+    var p = bw.dst_ptr().unsafe_offset(bw.pos)
+    ref lut = global_constant[_TOML_ESC_LUT]()
+    var esc = lut[Int(b)]
+    if esc > 1:
+        p[unsafe_offset=0] = Byte(ord("\\"))
+        p[unsafe_offset=1] = esc
+        bw.pos += 2
     else:
-        bw.ensure(6)
         var hex = _HEX_LOWER.unsafe_ptr()
-        var p = bw.buf.unsafe_ptr().unsafe_offset(bw.pos)
         p[unsafe_offset=0] = Byte(ord("\\"))
         p[unsafe_offset=1] = Byte(ord("u"))
         p[unsafe_offset=2] = Byte(ord("0"))
@@ -76,16 +153,109 @@ def _put_toml_special_byte[W: Writer](b: Byte, mut bw: _JsonBufWriter[W, _]):
 
 
 @always_inline
+def _put_toml_quoted_chunk_unchecked[
+    W: Writer
+](
+    ptr: ImmPointer[Byte, _],
+    start: Int,
+    end: Int,
+    mut bw: _JsonBufWriter[W, _],
+):
+    """Speculative 16-byte SIMD copy-while-escaping into pre-ensured direct buffer.
+    """
+    var dst = bw.dst_ptr()
+    var op = bw.pos
+    var i = start
+    ref lut = global_constant[_TOML_ESC_LUT]()
+    var hex = _HEX_LOWER.unsafe_ptr()
+    comptime W_SIMD = 16
+
+    while i + W_SIMD <= end:
+        var v = ptr.unsafe_load[width=W_SIMD](i)
+        dst.unsafe_store[width=W_SIMD](op, v)
+        var stop = (
+            v.eq(Byte(ord('"')))
+            | v.eq(Byte(ord("\\")))
+            | v.lt(Byte(0x20))
+            | v.eq(Byte(0x7F))
+        )
+        if not any(stop):
+            i += W_SIMD
+            op += W_SIMD
+            continue
+        var idx = _first_match_16_nonzero(stop)
+        i += idx
+        op += idx
+        var b = ptr[unsafe_offset=i]
+        var esc = lut[Int(b)]
+        if esc > 1:
+            dst[unsafe_offset=op] = Byte(ord("\\"))
+            dst[unsafe_offset=op + 1] = esc
+            op += 2
+        else:
+            dst[unsafe_offset=op] = Byte(ord("\\"))
+            dst[unsafe_offset=op + 1] = Byte(ord("u"))
+            dst[unsafe_offset=op + 2] = Byte(ord("0"))
+            dst[unsafe_offset=op + 3] = Byte(ord("0"))
+            dst[unsafe_offset=op + 4] = hex[unsafe_offset=Int(b >> 4)]
+            dst[unsafe_offset=op + 5] = hex[unsafe_offset=Int(b & 0x0F)]
+            op += 6
+        i += 1
+
+    while i < end:
+        var b = ptr[unsafe_offset=i]
+        var esc = lut[Int(b)]
+        if esc == 0:
+            dst[unsafe_offset=op] = b
+            op += 1
+        elif esc > 1:
+            dst[unsafe_offset=op] = Byte(ord("\\"))
+            dst[unsafe_offset=op + 1] = esc
+            op += 2
+        else:
+            dst[unsafe_offset=op] = Byte(ord("\\"))
+            dst[unsafe_offset=op + 1] = Byte(ord("u"))
+            dst[unsafe_offset=op + 2] = Byte(ord("0"))
+            dst[unsafe_offset=op + 3] = Byte(ord("0"))
+            dst[unsafe_offset=op + 4] = hex[unsafe_offset=Int(b >> 4)]
+            dst[unsafe_offset=op + 5] = hex[unsafe_offset=Int(b & 0x0F)]
+            op += 6
+        i += 1
+
+    bw.pos = op
+
+
+@always_inline
 def _put_toml_quoted_bytes[
     W: Writer
 ](bytes: Span[Byte, _], mut bw: _JsonBufWriter[W, _]):
-    """Write `"..."` with SIMD-accelerated TOML 1.1 basic string escaping."""
-    bw.put_byte(Byte(ord('"')))
+    """Write `"..."` with speculative 16-byte SIMD TOML 1.1 basic string escaping.
+    """
     var n = len(bytes)
     var ptr = bytes.unsafe_ptr()
+
+    comptime if W == String:
+        if n <= 2048:
+            bw.ensure(n * 6 + 18)
+            bw.sptr[unsafe_offset=bw.pos] = Byte(ord('"'))
+            bw.pos += 1
+            _put_toml_quoted_chunk_unchecked(ptr, 0, n, bw)
+            bw.sptr[unsafe_offset=bw.pos] = Byte(ord('"'))
+            bw.pos += 1
+            return
+        bw.put_byte(Byte(ord('"')))
+        var off = 0
+        while off < n:
+            var end = min(n, off + 2048)
+            bw.ensure((end - off) * 6 + 16)
+            _put_toml_quoted_chunk_unchecked(ptr, off, end, bw)
+            off = end
+        bw.put_byte(Byte(ord('"')))
+        return
+
+    bw.put_byte(Byte(ord('"')))
     var i = 0
     comptime W_SIMD = 16
-
     while i < n:
         var chunk_start = i
         while i + W_SIMD <= n:
@@ -99,18 +269,19 @@ def _put_toml_quoted_bytes[
             if not any(stop):
                 i += W_SIMD
                 continue
-            i += Int(count_trailing_zeros(pack_bits(stop)))
+            i += _first_match_16_nonzero(stop)
             break
-        while i < n:
-            var b = ptr[unsafe_offset=i]
-            if (
-                b == Byte(ord('"'))
-                or b == Byte(ord("\\"))
-                or b < 0x20
-                or b == 0x7F
-            ):
-                break
-            i += 1
+        if i + W_SIMD > n:
+            while i < n:
+                var b = ptr[unsafe_offset=i]
+                if (
+                    b == Byte(ord('"'))
+                    or b == Byte(ord("\\"))
+                    or b < 0x20
+                    or b == 0x7F
+                ):
+                    break
+                i += 1
         if i > chunk_start:
             bw.put_bytes(ptr.unsafe_offset(chunk_start), i - chunk_start)
         if i >= n:
@@ -175,26 +346,7 @@ def _put_section_header[
 
 @always_inline
 def _put_toml_float[W: Writer](val: Float64, mut bw: _JsonBufWriter[W, _]):
-    if isnan(val):
-        bw.put_lit["nan"]()
-        return
-    if isinf(val):
-        if val < 0.0:
-            bw.put_lit["-inf"]()
-        else:
-            bw.put_lit["inf"]()
-        return
-    var s = String(val)
-    bw.write_string(StringSpan(s))
-    var sb = s.as_bytes()
-    var has_dot_or_exp = False
-    for i in range(len(sb)):
-        var b = sb[i]
-        if b == Byte(ord(".")) or b == Byte(ord("e")) or b == Byte(ord("E")):
-            has_dot_or_exp = True
-            break
-    if not has_dot_or_exp:
-        bw.put_lit[".0"]()
+    bw.put_float(val)
 
 
 # --- Compile-time type classification for TOML layout ---
@@ -325,9 +477,7 @@ def _write_inline_struct_fields[
                     bw.put_lit[", "]()
                 first = False
                 comptime KEY = _effective_field_name[T, fi]()
-                var key_s: StaticString = materialize[KEY]()
-                _put_toml_key(StringSpan(key_s), bw)
-                bw.put_lit[" = "]()
+                bw.put_lit[_toml_key_eq_static[KEY]()]()
                 _write_inline_value(fval, bw)
 
 
@@ -340,9 +490,7 @@ def _write_optional_inline_kv[
     if not first:
         bw.put_lit[", "]()
     first = False
-    var key_s: StaticString = materialize[key]()
-    _put_toml_key(StringSpan(key_s), bw)
-    bw.put_lit[" = "]()
+    bw.put_lit[_toml_key_eq_static[key]()]()
     ref payload_tup = opt_val._unsafe_get_enum_payload[1]()
     comptime assert conforms_to(type_of(payload_tup), __TupleLike)
     _write_inline_value(payload_tup[0], bw)
@@ -545,28 +693,21 @@ def _write_inline_value[
     elif T == UInt8:
         bw.put_int(Int(rebind[UInt8](val)))
     elif T == Float64:
-        _put_toml_float(rebind[Float64](val), bw)
+        bw.put_float(rebind[Float64](val))
     elif T == Float32:
-        _put_toml_float(Float64(rebind[Float32](val)), bw)
+        bw.put_float(Float64(rebind[Float32](val)))
     elif T == Bool:
-        if rebind[Bool](val):
-            bw.put_lit["true"]()
-        else:
-            bw.put_lit["false"]()
+        bw.put_bool(rebind[Bool](val))
     elif T == Date:
         bw.ensure(10)
-        bw.pos = _format_date_buf(
-            rebind[Date](val), bw.buf.unsafe_ptr(), bw.pos
-        )
+        bw.pos = _format_date_buf(rebind[Date](val), bw.dst_ptr(), bw.pos)
     elif T == Time:
         bw.ensure(24)
-        bw.pos = _format_time_buf(
-            rebind[Time](val), bw.buf.unsafe_ptr(), bw.pos
-        )
+        bw.pos = _format_time_buf(rebind[Time](val), bw.dst_ptr(), bw.pos)
     elif T == DateTime:
         bw.ensure(40)
         bw.pos = _format_datetime_buf(
-            rebind[DateTime](val), bw.buf.unsafe_ptr(), bw.pos
+            rebind[DateTime](val), bw.dst_ptr(), bw.pos
         )
     elif _IsFieldlessEnum[T]:
         comptime E = downcast[T, EnumLike]
@@ -648,6 +789,14 @@ def _write_inline_value[
 # --- Multi-line two-pass section writer (`[table]` & `[[array_of_tables]]`) ---
 
 
+def _write_kv_line_static[
+    key: StaticString, ValT: AnyType, W: Writer
+](val: ValT, mut bw: _JsonBufWriter[W, _]) raises:
+    bw.put_lit[_toml_key_eq_static[key]()]()
+    _write_inline_value(val, bw)
+    bw.put_byte(Byte(ord("\n")))
+
+
 def _write_kv_line[
     ValT: AnyType, W: Writer
 ](key: StringSpan, val: ValT, mut bw: _JsonBufWriter[W, _]) raises:
@@ -705,7 +854,6 @@ def _emit_struct_pass1[
                     )
             else:
                 comptime KEY = _effective_field_name[T, fi]()
-                var key_s: StaticString = materialize[KEY]()
 
                 comptime if reflect[FT].base_name() == "Optional":
                     comptime assert conforms_to(
@@ -724,7 +872,7 @@ def _emit_struct_pass1[
                                 bw,
                                 need_blank_line,
                             )
-                            _write_kv_line(StringSpan(key_s), pt[0], bw)
+                            _write_kv_line_static[KEY](pt[0], bw)
                         elif reflect[Inner].base_name() == "List":
                             comptime assert conforms_to(type_of(pt[0]), Sized)
                             if len(pt[0]) == 0:
@@ -736,8 +884,7 @@ def _emit_struct_pass1[
                                     bw,
                                     need_blank_line,
                                 )
-                                _put_toml_key(StringSpan(key_s), bw)
-                                bw.put_lit[" = []\n"]()
+                                bw.put_lit[_toml_key_empty_arr_static[KEY]()]()
                 elif _is_scalar_or_inline_type[FT]():
                     _ensure_table_header(
                         is_root,
@@ -747,7 +894,7 @@ def _emit_struct_pass1[
                         bw,
                         need_blank_line,
                     )
-                    _write_kv_line(StringSpan(key_s), fval, bw)
+                    _write_kv_line_static[KEY](fval, bw)
                 elif reflect[FT].base_name() == "List":
                     # `List[TableStruct | Dict]`: empty list must be emitted inline as `key = []`!
                     comptime assert conforms_to(FT, Sized)
@@ -760,8 +907,7 @@ def _emit_struct_pass1[
                             bw,
                             need_blank_line,
                         )
-                        _put_toml_key(StringSpan(key_s), bw)
-                        bw.put_lit[" = []\n"]()
+                        bw.put_lit[_toml_key_empty_arr_static[KEY]()]()
 
 
 @always_inline
@@ -1013,7 +1159,7 @@ def _write_aot_element_body[
         _emit_dict_pass1(
             elem, bw, emitted_header, True, elem_path, no_leaf, need_blank_line
         )
-        if bw.pos > 0:
+        if bw.has_written():
             need_blank_line = True
         var any_sub = False
         _emit_dict_pass2(elem, elem_path, bw, any_sub, need_blank_line)
@@ -1021,7 +1167,7 @@ def _write_aot_element_body[
         _emit_struct_pass1(
             elem, bw, emitted_header, True, elem_path, no_leaf, need_blank_line
         )
-        if bw.pos > 0:
+        if bw.has_written():
             need_blank_line = True
         var any_sub = False
         _emit_struct_pass2(elem, elem_path, bw, any_sub, need_blank_line)
@@ -1059,7 +1205,7 @@ def _write_table_section[
             need_blank_line,
         )
 
-    if is_root and bw.pos > 0:
+    if is_root and bw.has_written():
         need_blank_line = True
 
     var child_path = parent_path.copy()

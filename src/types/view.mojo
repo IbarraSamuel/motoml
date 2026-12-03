@@ -461,9 +461,9 @@ struct TomlTable[
         self.node_idx = node_idx
 
     @always_inline
-    def as_toml(self) -> Toml[Self.origin, Self.mode] __accesses(
-        none Self.origin
-    ):
+    def as_toml(
+        self,
+    ) -> Toml[Self.origin, Self.mode] __accesses(none Self.origin):
         return Toml[Self.origin, Self.mode](
             self.doc_ptr, self.nodes_ptr, self.store_ptr, self.node_idx
         )
@@ -583,9 +583,9 @@ struct TomlArray[
         self.node_idx = node_idx
 
     @always_inline
-    def as_toml(self) -> Toml[Self.origin, Self.mode] __accesses(
-        none Self.origin
-    ):
+    def as_toml(
+        self,
+    ) -> Toml[Self.origin, Self.mode] __accesses(none Self.origin):
         return Toml[Self.origin, Self.mode](
             self.doc_ptr, self.nodes_ptr, self.store_ptr, self.node_idx
         )
@@ -1469,20 +1469,93 @@ struct Toml[
         return rebind_var[T](out^)
 
     @always_inline
+    @staticmethod
+    def _bytes_eq_static[name: StaticString](ptr: ImmPointer[Byte, _]) -> Bool:
+        """Compile-time unrolled word-wise key equality for static field names.
+        """
+        comptime N = name.byte_length()
+        comptime bytes = name.as_bytes()
+        comptime if N == 0:
+            return True
+        elif N == 1:
+            return ptr[unsafe_offset=0] == bytes[0]
+        elif N == 2:
+            comptime W2 = UInt16(bytes[0]) | (UInt16(bytes[1]) << 8)
+            return bitcast[DType.uint16, 1](ptr.unsafe_load[width=2](0)) == W2
+        elif N == 3:
+            comptime W2 = UInt16(bytes[0]) | (UInt16(bytes[1]) << 8)
+            return (
+                bitcast[DType.uint16, 1](ptr.unsafe_load[width=2](0)) == W2
+                and ptr[unsafe_offset=2] == bytes[2]
+            )
+        elif N == 4:
+            comptime W4 = (
+                UInt32(bytes[0])
+                | (UInt32(bytes[1]) << 8)
+                | (UInt32(bytes[2]) << 16)
+                | (UInt32(bytes[3]) << 24)
+            )
+            return bitcast[DType.uint32, 1](ptr.unsafe_load[width=4](0)) == W4
+        elif N <= 8:
+            comptime LO = (
+                UInt32(bytes[0])
+                | (UInt32(bytes[1]) << 8)
+                | (UInt32(bytes[2]) << 16)
+                | (UInt32(bytes[3]) << 24)
+            )
+            comptime HI = (
+                UInt32(bytes[N - 4])
+                | (UInt32(bytes[N - 3]) << 8)
+                | (UInt32(bytes[N - 2]) << 16)
+                | (UInt32(bytes[N - 1]) << 24)
+            )
+            return (
+                bitcast[DType.uint32, 1](ptr.unsafe_load[width=4](0)) == LO
+                and bitcast[DType.uint32, 1](ptr.unsafe_load[width=4](N - 4))
+                == HI
+            )
+        elif N <= 16:
+            comptime LO = (
+                UInt64(bytes[0])
+                | (UInt64(bytes[1]) << 8)
+                | (UInt64(bytes[2]) << 16)
+                | (UInt64(bytes[3]) << 24)
+                | (UInt64(bytes[4]) << 32)
+                | (UInt64(bytes[5]) << 40)
+                | (UInt64(bytes[6]) << 48)
+                | (UInt64(bytes[7]) << 56)
+            )
+            comptime HI = (
+                UInt64(bytes[N - 8])
+                | (UInt64(bytes[N - 7]) << 8)
+                | (UInt64(bytes[N - 6]) << 16)
+                | (UInt64(bytes[N - 5]) << 24)
+                | (UInt64(bytes[N - 4]) << 32)
+                | (UInt64(bytes[N - 3]) << 40)
+                | (UInt64(bytes[N - 2]) << 48)
+                | (UInt64(bytes[N - 1]) << 56)
+            )
+            return (
+                bitcast[DType.uint64, 1](ptr.unsafe_load[width=8](0)) == LO
+                and bitcast[DType.uint64, 1](ptr.unsafe_load[width=8](N - 8))
+                == HI
+            )
+        else:
+            var name_s: StaticString = materialize[name]()
+            return _bytes_equal(ptr, name_s.unsafe_ptr(), N)
+
+    @always_inline
     def _get_field[name: StaticString](self, mut hint_idx: UInt32) -> Self:
         """O(1) sequential-cursor field lookup with automatic fallback to `KeyIndex`.
         """
         comptime NAME_LEN = name.byte_length()
-        var name_s: StaticString = materialize[name]()
         if hint_idx != NO_NODE:
             ref cnode = self.nodes_ptr[unsafe_offset=Int(hint_idx)]
             if (
                 (cnode.key_flags & NodeFlags.HAS_ESCAPE) == 0
                 and Int(cnode.key_len) == NAME_LEN
-                and _bytes_equal(
-                    self.doc_ptr.unsafe_offset(Int(cnode.key_start)),
-                    name_s.unsafe_ptr(),
-                    NAME_LEN,
+                and Self._bytes_eq_static[name](
+                    self.doc_ptr.unsafe_offset(Int(cnode.key_start))
                 )
             ):
                 var matched = hint_idx
@@ -1490,6 +1563,7 @@ struct Toml[
                 return Self(
                     self.doc_ptr, self.nodes_ptr, self.store_ptr, matched
                 )
+        var name_s: StaticString = materialize[name]()
         var found = self.store_ptr[].key_index.find_by_bytes(
             self.node_idx, name_s.as_bytes(), self.nodes_ptr, self.doc_ptr
         )
