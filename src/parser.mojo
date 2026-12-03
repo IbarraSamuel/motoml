@@ -49,30 +49,30 @@ struct TomlFile[mode: Mode = Mode.Strict](Movable, Sized, Writable):
         self._file = file^
 
     @always_inline
-    def root(ref self) -> Toml[ImmOrigin(origin_of(self)), Self.mode]:
+    def root(self) -> Toml[origin_of(self), Self.mode]:
         """Return the root `Toml` table view bound to this `TomlFile`."""
         var r = self.doc.root()
-        return Toml[ImmOrigin(origin_of(self)), Self.mode](
-            r.doc_ptr.unsafe_origin_cast[ImmOrigin(origin_of(self))](),
-            r.nodes_ptr.unsafe_origin_cast[ImmOrigin(origin_of(self))](),
-            r.store_ptr.unsafe_origin_cast[ImmOrigin(origin_of(self))](),
+        return Toml[origin_of(self), Self.mode](
+            r.doc_ptr.unsafe_origin_cast[origin_of(self)](),
+            r.nodes_ptr.unsafe_origin_cast[origin_of(self)](),
+            r.store_ptr.unsafe_origin_cast[origin_of(self)](),
             r.node_idx,
         )
 
     @always_inline
     def __getitem__(
-        ref self, key: StringSpan
-    ) -> Toml[ImmOrigin(origin_of(self)), Self.mode]:
+        self, key: StringSpan
+    ) -> Toml[origin_of(self), Self.mode]:
         return self.root()[key]
 
     @always_inline
     def get(
-        ref self, key: StringSpan
-    ) -> Optional[Toml[ImmOrigin(origin_of(self)), Self.mode]]:
+        self, key: StringSpan
+    ) -> Optional[Toml[origin_of(self), Self.mode]]:
         return self.root().get(key)
 
     @always_inline
-    def __contains__(ref self, key: StringSpan) -> Bool:
+    def __contains__(self, key: StringSpan) -> Bool:
         return key in self.root()
 
     @always_inline
@@ -80,57 +80,57 @@ struct TomlFile[mode: Mode = Mode.Strict](Movable, Sized, Writable):
         return len(self.doc)
 
     @always_inline
-    def __iter__(ref self) -> TomlIter[ImmOrigin(origin_of(self)), Self.mode]:
+    def __iter__(self) -> TomlIter[origin_of(self), Self.mode]:
         return self.root().__iter__()
 
     @always_inline
-    def items(ref self) -> TomlItemIter[ImmOrigin(origin_of(self)), Self.mode]:
+    def items(self) -> TomlItemIter[origin_of(self), Self.mode]:
         return self.root().items()
 
     @always_inline
     def items_span(
-        ref self,
-    ) -> TomlSpanItemIter[ImmOrigin(origin_of(self)), Self.mode]:
+        self,
+    ) -> TomlSpanItemIter[origin_of(self), Self.mode]:
         return self.root().items_span()
 
     @always_inline
     def eager_items(
-        ref self,
-    ) -> TomlStrItemIter[ImmOrigin(origin_of(self))] where (
+        self,
+    ) -> TomlStrItemIter[origin_of(self)] where (
         Self.mode == Mode.Eager
     ):
         return self.root().eager_items()
 
     @always_inline
-    def keys(ref self) -> TomlKeyIter[ImmOrigin(origin_of(self)), Self.mode]:
+    def keys(self) -> TomlKeyIter[origin_of(self), Self.mode]:
         return self.root().keys()
 
     @always_inline
     def keys_span(
-        ref self,
-    ) -> TomlSpanKeyIter[ImmOrigin(origin_of(self)), Self.mode]:
+        self,
+    ) -> TomlSpanKeyIter[origin_of(self), Self.mode]:
         return self.root().keys_span()
 
     @always_inline
     def eager_keys(
-        ref self,
-    ) -> TomlStrKeyIter[ImmOrigin(origin_of(self))] where (
+        self,
+    ) -> TomlStrKeyIter[origin_of(self)] where (
         Self.mode == Mode.Eager
     ):
         return self.root().eager_keys()
 
     @always_inline
-    def take[T: Movable & Deinitable](ref self) raises -> T:
+    def take[T: Movable & Deinitable](self) raises -> T:
         return self.root().take[T]()
 
     @always_inline
-    def try_take[T: Movable & Deinitable](ref self) -> Result[T]:
+    def try_take[T: Movable & Deinitable](self) -> Result[T]:
         return self.root().try_take[T]()
 
     @always_inline
     def take[
         *Ts: Movable & Deinitable
-    ](ref self) raises -> Variant[*Ts] where Ts.length > 1:
+    ](self) raises -> Variant[*Ts] where Ts.length > 1:
         return self.root().take[*Ts]()
 
     @always_inline
@@ -139,13 +139,13 @@ struct TomlFile[mode: Mode = Mode.Strict](Movable, Sized, Writable):
         values: _MLIR.KGENParamListType[Trait],
         //,
         ts: TypeList[Trait=Trait, values],
-    ](ref self) raises -> Variant[*ts] where ts.length > 0:
+    ](self) raises -> Variant[*ts] where ts.length > 0:
         return self.root().take[ts]()
 
-    def to_json[W: Writer](ref self, mut w: W) raises:
+    def to_json[W: Writer](self, mut w: W) raises:
         self.root().to_json(w)
 
-    def write_to(ref self, mut w: Some[Writer]):
+    def write_to(self, mut w: Some[Writer]):
         self.root().write_to(w)
 
 
@@ -225,10 +225,8 @@ def parse_toml_file[
     var mapped_file = MappedFile(path)
     var raw_bytes = mapped_file.bytes()
     comptime if case .Eager = mode:
-        var res = _parse_tape[True](raw_bytes)
-        if case .Err(_) = res:
-            raise res^.unsafe_take_error()
-        var doc = _materialize(raw_bytes, res^.unsafe_take_value())
+        var tape = _parse_tape[True](raw_bytes).take()
+        var doc = _materialize(raw_bytes, tape^)
         _ = mapped_file^
         return TomlFile[mode](
             rebind_var[TomlDocument[mode, ImmUntrackedOrigin]](doc^),
@@ -236,11 +234,8 @@ def parse_toml_file[
         )
     else:
         comptime strict = mode != Mode.Trusted
-        var res = _parse_tape[strict](raw_bytes)
-        if case .Err(_) = res:
-            raise res^.unsafe_take_error()
         var nodes, key_index, array_slots = (
-            res^.unsafe_take_value().into_parts()
+            _parse_tape[strict](raw_bytes).take().into_parts()
         )
         var untracked_bytes = Span[Byte, ImmUntrackedOrigin](
             unsafe_ptr=raw_bytes.unsafe_ptr()

@@ -42,7 +42,6 @@ struct OneOf[*Ts: Movable & Deinitable](
     def isa[T: AnyType](self) -> Bool:
         return self.value.isa[T]()
 
-    @__unsafe_nested_origins_read_only
     @always_inline
     def __getitem_param__[
         T: AnyType

@@ -85,14 +85,18 @@ struct _Parser[strict: Bool, origin: ImmOrigin](Movable, not RegisterPassable):
         self.err_msg = String()
 
     @always_inline
-    def _at(self, i: Int) -> Byte:
+    def _at(self, i: Int) -> Byte __accesses(
+        imm self.ptr, imm self.length, imm Self.origin
+    ):
         debug_assert(0 <= i and i < self.length, "cursor index out of bounds")
         return self.ptr[unsafe_offset=i]
 
     # --- Cold error formatting (never runs on valid documents) ---
 
     @inline(.never)
-    def _format_error(self, msg: StringSpan, offset: Int) -> String:
+    def _format_error(self, msg: StringSpan, offset: Int) -> String __accesses(
+        imm self.ptr, imm self.length, imm Self.origin
+    ):
         var limit = min(max(offset, 0), self.length)
         var line = 1
         var line_start = 0
@@ -104,22 +108,43 @@ struct _Parser[strict: Bool, origin: ImmOrigin](Movable, not RegisterPassable):
         return String(t"TOML parse error at {line}:{col}: {msg}")
 
     @inline(.never)
-    def _fail(mut self, msg: StringSpan) -> Bool:
+    def _fail(mut self, msg: StringSpan) -> Bool __accesses(
+        mut self.err_msg,
+        imm self.ptr,
+        imm self.length,
+        imm self.idx,
+        imm Self.origin,
+    ):
         self.err_msg = self._format_error(msg, self.idx)
         return False
 
     @inline(.never)
-    def _fail_at(mut self, msg: StringSpan, offset: Int) -> Bool:
+    def _fail_at(mut self, msg: StringSpan, offset: Int) -> Bool __accesses(
+        mut self.err_msg, imm self.ptr, imm self.length, imm Self.origin
+    ):
         self.err_msg = self._format_error(msg, offset)
         return False
 
     @inline(.never)
-    def _fail_node(mut self, msg: StringSpan) -> UInt32:
+    def _fail_node(mut self, msg: StringSpan) -> UInt32 __accesses(
+        mut self.err_msg,
+        imm self.ptr,
+        imm self.length,
+        imm self.idx,
+        imm Self.origin,
+    ):
         self.err_msg = self._format_error(msg, self.idx)
         return NO_NODE
 
     @inline(.never)
-    def _fail_invalid_scalar(mut self, start: Int) -> UInt32:
+    def _fail_invalid_scalar(mut self, start: Int) -> UInt32 __accesses(
+        mut self.err_msg,
+        imm self.data,
+        imm self.ptr,
+        imm self.length,
+        imm self.idx,
+        imm Self.origin,
+    ):
         var s = StringSpan(unsafe_from_utf8=self.data[start : self.idx])
         var msg = String(t"Invalid scalar value: {s}")
         self.err_msg = self._format_error(msg, start)
@@ -128,7 +153,13 @@ struct _Parser[strict: Bool, origin: ImmOrigin](Movable, not RegisterPassable):
     @inline(.never)
     def _fail_duplicate_key[
         in_inline_table: Bool
-    ](mut self, final_kseg: KeySeg) -> Bool:
+    ](mut self, final_kseg: KeySeg) -> Bool __accesses(
+        mut self.err_msg,
+        imm self.data,
+        imm self.ptr,
+        imm self.length,
+        imm Self.origin,
+    ):
         comptime if in_inline_table:
             return self._fail_at(
                 "Duplicate key in inline table.", Int(final_kseg.start)

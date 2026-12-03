@@ -383,11 +383,11 @@ def _effective_field_name[T: AnyType, idx: Int]() -> StaticString:
     """Compute the effective TOML key name for field `idx` of `T` completely at compile time.
     """
     comptime explicit = _field_explicit_rename[T, idx]()
-    comptime if case .Some(renamed) = explicit:
+    comptime if case .some(renamed) = explicit:
         return renamed
     comptime raw = reflect[T].field_names()[idx]
     comptime style_opt = _type_rename_all[T]()
-    comptime if case .Some(style) = style_opt:
+    comptime if case .some(style) = style_opt:
         return _convert_case_static[raw, style]()
     return raw
 
@@ -397,7 +397,7 @@ def _effective_case_name[E: EnumLike, idx: Int]() -> StaticString:
     """
     comptime raw = StaticString(ParameterList[E._enum_case_names]()[idx])
     comptime style_opt = _type_rename_all[E]()
-    comptime if case .Some(style) = style_opt:
+    comptime if case .some(style) = style_opt:
         return _convert_case_static[raw, style]()
     return raw
 

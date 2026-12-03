@@ -122,7 +122,7 @@ struct TomlIter[
         store_ptr: Pointer[_Store, Self.origin],
         curr_idx: UInt32,
         remaining: UInt32,
-    ):
+    ) __accesses(none Self.origin):
         self.doc_ptr = doc_ptr
         self.nodes_ptr = nodes_ptr
         self.store_ptr = store_ptr
@@ -130,15 +130,15 @@ struct TomlIter[
         self.remaining = remaining
 
     @always_inline
-    def __iter__(self) -> Self:
+    def __iter__(self) -> Self __accesses(none Self.origin):
         return self
 
     @always_inline
-    def __len__(self) -> Int:
+    def __len__(self) -> Int __accesses(none Self.origin):
         return Int(self.remaining)
 
     @always_inline
-    def __has_next__(self) -> Bool:
+    def __has_next__(self) -> Bool __accesses(none Self.origin):
         return self.curr_idx != NO_NODE
 
     @always_inline
@@ -180,15 +180,15 @@ struct TomlItemIter[
         self.inner = inner
 
     @always_inline
-    def __iter__(self) -> Self:
+    def __iter__(self) -> Self __accesses(none Self.origin):
         return self
 
     @always_inline
-    def __len__(self) -> Int:
-        return len(self.inner)
+    def __len__(self) -> Int __accesses(none Self.origin):
+        return self.inner.__len__()
 
     @always_inline
-    def __has_next__(self) -> Bool:
+    def __has_next__(self) -> Bool __accesses(none Self.origin):
         return self.inner.__has_next__()
 
     @always_inline
@@ -224,15 +224,15 @@ struct TomlKeyIter[
         self.inner = inner
 
     @always_inline
-    def __iter__(self) -> Self:
+    def __iter__(self) -> Self __accesses(none Self.origin):
         return self
 
     @always_inline
-    def __len__(self) -> Int:
-        return len(self.inner)
+    def __len__(self) -> Int __accesses(none Self.origin):
+        return self.inner.__len__()
 
     @always_inline
-    def __has_next__(self) -> Bool:
+    def __has_next__(self) -> Bool __accesses(none Self.origin):
         return self.inner.__has_next__()
 
     @always_inline
@@ -270,15 +270,15 @@ struct TomlSpanItemIter[
         self.inner = inner
 
     @always_inline
-    def __iter__(self) -> Self:
+    def __iter__(self) -> Self __accesses(none Self.origin):
         return self
 
     @always_inline
-    def __len__(self) -> Int:
-        return len(self.inner)
+    def __len__(self) -> Int __accesses(none Self.origin):
+        return self.inner.__len__()
 
     @always_inline
-    def __has_next__(self) -> Bool:
+    def __has_next__(self) -> Bool __accesses(none Self.origin):
         return self.inner.__has_next__()
 
     @always_inline
@@ -314,15 +314,15 @@ struct TomlSpanKeyIter[
         self.inner = inner
 
     @always_inline
-    def __iter__(self) -> Self:
+    def __iter__(self) -> Self __accesses(none Self.origin):
         return self
 
     @always_inline
-    def __len__(self) -> Int:
-        return len(self.inner)
+    def __len__(self) -> Int __accesses(none Self.origin):
+        return self.inner.__len__()
 
     @always_inline
-    def __has_next__(self) -> Bool:
+    def __has_next__(self) -> Bool __accesses(none Self.origin):
         return self.inner.__has_next__()
 
     @always_inline
@@ -359,15 +359,15 @@ struct TomlStrItemIter[
         self.inner = inner
 
     @always_inline
-    def __iter__(self) -> Self:
+    def __iter__(self) -> Self __accesses(none Self.origin):
         return self
 
     @always_inline
-    def __len__(self) -> Int:
-        return len(self.inner)
+    def __len__(self) -> Int __accesses(none Self.origin):
+        return self.inner.__len__()
 
     @always_inline
-    def __has_next__(self) -> Bool:
+    def __has_next__(self) -> Bool __accesses(none Self.origin):
         return self.inner.__has_next__()
 
     @always_inline
@@ -402,15 +402,15 @@ struct TomlStrKeyIter[
         self.inner = inner
 
     @always_inline
-    def __iter__(self) -> Self:
+    def __iter__(self) -> Self __accesses(none Self.origin):
         return self
 
     @always_inline
-    def __len__(self) -> Int:
-        return len(self.inner)
+    def __len__(self) -> Int __accesses(none Self.origin):
+        return self.inner.__len__()
 
     @always_inline
-    def __has_next__(self) -> Bool:
+    def __has_next__(self) -> Bool __accesses(none Self.origin):
         return self.inner.__has_next__()
 
     @always_inline
@@ -454,20 +454,22 @@ struct TomlTable[
         nodes_ptr: Pointer[Node, Self.origin],
         store_ptr: Pointer[_Store, Self.origin],
         node_idx: UInt32,
-    ):
+    ) __accesses(none Self.origin):
         self.doc_ptr = doc_ptr
         self.nodes_ptr = nodes_ptr
         self.store_ptr = store_ptr
         self.node_idx = node_idx
 
     @always_inline
-    def as_toml(self) -> Toml[Self.origin, Self.mode]:
+    def as_toml(self) -> Toml[Self.origin, Self.mode] __accesses(
+        none Self.origin
+    ):
         return Toml[Self.origin, Self.mode](
             self.doc_ptr, self.nodes_ptr, self.store_ptr, self.node_idx
         )
 
     @always_inline
-    def __bool__(self) -> Bool:
+    def __bool__(self) -> Bool __accesses(none Self.origin):
         return self.node_idx != NO_NODE
 
     @always_inline
@@ -574,20 +576,22 @@ struct TomlArray[
         nodes_ptr: Pointer[Node, Self.origin],
         store_ptr: Pointer[_Store, Self.origin],
         node_idx: UInt32,
-    ):
+    ) __accesses(none Self.origin):
         self.doc_ptr = doc_ptr
         self.nodes_ptr = nodes_ptr
         self.store_ptr = store_ptr
         self.node_idx = node_idx
 
     @always_inline
-    def as_toml(self) -> Toml[Self.origin, Self.mode]:
+    def as_toml(self) -> Toml[Self.origin, Self.mode] __accesses(
+        none Self.origin
+    ):
         return Toml[Self.origin, Self.mode](
             self.doc_ptr, self.nodes_ptr, self.store_ptr, self.node_idx
         )
 
     @always_inline
-    def __bool__(self) -> Bool:
+    def __bool__(self) -> Bool __accesses(none Self.origin):
         return self.node_idx != NO_NODE
 
     @always_inline
@@ -663,22 +667,22 @@ struct Toml[
         nodes_ptr: Pointer[Node, Self.origin],
         store_ptr: Pointer[_Store, Self.origin],
         node_idx: UInt32,
-    ):
+    ) __accesses(none Self.origin):
         self.doc_ptr = doc_ptr
         self.nodes_ptr = nodes_ptr
         self.store_ptr = store_ptr
         self.node_idx = node_idx
 
     @always_inline
-    def _node(self) -> ref[self.origin] Node:
+    def _node(self) -> ref[self.origin] Node __accesses(none Self.origin):
         return self.nodes_ptr[unsafe_offset=Int(self.node_idx)]
 
     @always_inline
-    def _missing(self) -> Self:
+    def _missing(self) -> Self __accesses(none Self.origin):
         return Self(self.doc_ptr, self.nodes_ptr, self.store_ptr, NO_NODE)
 
     @always_inline
-    def __bool__(self) -> Bool:
+    def __bool__(self) -> Bool __accesses(none Self.origin):
         """Return True if this view refers to a present node."""
         return self.node_idx != NO_NODE
 
@@ -1359,7 +1363,7 @@ struct Toml[
                     ".",
                 )
             )
-        if case .Some(sp) = self.string_span():
+        if case .some(sp) = self.string_span():
             comptime if Self.mode == Mode.Trusted:
                 if not is_valid_utf8_fast(sp.as_bytes()):
                     raise self._leaf_err("Invalid UTF-8 in TOML string.")
@@ -1399,7 +1403,7 @@ struct Toml[
                 return rebind_var[K](StringSpan(unsafe_from_utf8=kb))
         elif _IsFieldlessEnum[K]:
             comptime E = downcast[K, __Enum]
-            if case .Some(ksp) = self.key_span():
+            if case .some(ksp) = self.key_span():
                 comptime if Self.mode == Mode.Trusted:
                     if not is_valid_utf8_fast(ksp.as_bytes()):
                         raise self._leaf_err("Invalid UTF-8 in TOML table key.")
@@ -1431,7 +1435,7 @@ struct Toml[
         for child in self:
             comptime if filter_known:
                 var skip_child = False
-                if case .Some(ksp) = child.key_span():
+                if case .some(ksp) = child.key_span():
                     var kb = ksp.as_bytes()
                     if (
                         ignore_key.byte_length() > 0
@@ -1716,7 +1720,7 @@ struct Toml[
         comptime content_opt = _union_content[E]()
 
         # 1. Internally or adjacently tagged union (`@__annotation(toml_attr.tag(...))`)
-        comptime if case .Some(tag_key) = tag_opt:
+        comptime if case .some(tag_key) = tag_opt:
             if not self.is_kind[Kind.Table]():
                 raise self._leaf_err(
                     String(
@@ -1751,7 +1755,7 @@ struct Toml[
                     comptime elts = TypeList[
                         Trait=AnyType, CaseTuple.__element_types
                     ]()
-                    comptime if case .Some(content_key) = content_opt:
+                    comptime if case .some(content_key) = content_opt:
                         comptime if elts.length == 0:
                             return E.__enum_init[i]()
                         else:

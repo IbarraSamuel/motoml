@@ -51,7 +51,9 @@ struct _ArenaWriter[origin: MutOrigin](Writer):
     var pos: Int
 
     @always_inline
-    def __init__(out self, ptr: Pointer[Byte, Self.origin]):
+    def __init__(out self, ptr: Pointer[Byte, Self.origin]) __accesses(
+        none Self.origin
+    ):
         self.ptr = ptr
         self.pos = 0
 

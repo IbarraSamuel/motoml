@@ -425,9 +425,9 @@ def _write_inline_union[
             var cname_s: StaticString = materialize[CNAME]()
             ref ptup = val._unsafe_get_enum_payload[i]()
 
-            comptime if case .Some(tag_key) = tag_opt:
+            comptime if case .some(tag_key) = tag_opt:
                 var tag_s: StaticString = materialize[tag_key]()
-                comptime if case .Some(content_key) = content_opt:
+                comptime if case .some(content_key) = content_opt:
                     # Adjacently tagged: `{ type = "case", value = ... }`
                     bw.put_lit["{ "]()
                     _put_toml_key(StringSpan(tag_s), bw)
@@ -777,7 +777,7 @@ def _ensure_table_header[
 ):
     if not is_root and not emitted_header:
         emitted_header = True
-        if case .Some(lf) = leaf:
+        if case .some(lf) = leaf:
             _put_section_header(
                 path, StringSpan(lf), False, bw, need_blank_line
             )
@@ -1063,7 +1063,7 @@ def _write_table_section[
         need_blank_line = True
 
     var child_path = parent_path.copy()
-    if case .Some(lf) = leaf:
+    if case .some(lf) = leaf:
         child_path.append(lf.copy())
 
     var emitted_any_sub = False
@@ -1076,7 +1076,7 @@ def _write_table_section[
 
     # An empty nested struct or empty Dict `{}` must still emit `[section]` so it exists!
     if not is_root and not emitted_header and not emitted_any_sub:
-        if case .Some(lf) = leaf:
+        if case .some(lf) = leaf:
             _put_section_header(
                 parent_path, StringSpan(lf), False, bw, need_blank_line
             )
@@ -1102,14 +1102,14 @@ def _write_root_union[
             var cname_s: StaticString = materialize[CNAME]()
             ref ptup = val._unsafe_get_enum_payload[i]()
 
-            comptime if case .Some(tag_key) = tag_opt:
+            comptime if case .some(tag_key) = tag_opt:
                 var tag_s: StaticString = materialize[tag_key]()
                 _put_toml_key(StringSpan(tag_s), bw)
                 bw.put_lit[" = "]()
                 _put_toml_quoted_bytes(cname_s.as_bytes(), bw)
                 bw.put_byte(Byte(ord("\n")))
                 need_blank = True
-                comptime if case .Some(content_key) = content_opt:
+                comptime if case .some(content_key) = content_opt:
                     var cont_str = String(materialize[content_key]())
                     comptime if elts.length == 1:
                         comptime P0 = elts[0]

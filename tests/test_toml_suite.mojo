@@ -110,7 +110,7 @@ struct NamedTestSuite[mode: Mode](
             except e:
                 error = e^
             var duration = perf_counter_ns() - start
-            var result = TestResult.PASS if not error else TestResult.FAIL
+            var result = TestResult.pass if not error else TestResult.fail
             var report = TestReport(
                 name=name,
                 duration_ns=duration,

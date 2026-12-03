@@ -342,7 +342,7 @@ def test_enum_reflection() raises:
         assert_true(False, "expected ValueEnum.text")
 
     assert_true(Bool(c.secondary))
-    if case .Some(.integer(n)) = c.secondary:
+    if case .some(.integer(n)) = c.secondary:
         assert_equal(n, 99)
     else:
         assert_true(False, "expected ValueEnum.integer")
