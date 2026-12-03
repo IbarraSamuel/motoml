@@ -9,6 +9,7 @@ from motoml import (
     Offset,
     Time,
     TomlDocument,
+    TomlParser,
     parse_toml,
     parse_toml_file,
     try_parse_toml,
@@ -407,6 +408,61 @@ def test_all_modes_match_valid_suite() raises:
         assert_equal(js, jt)
         checked += 1
     assert_true(checked >= 200)
+
+
+def test_reusable_toml_parser_and_unindexed() raises:
+    var parser = TomlParser(capacity=64)
+
+    # 1. Strict parse of wide table (> 8 keys triggers KeyIndex)
+    var wide = String()
+    for i in range(24):
+        wide += "k" + String(i) + " = " + String(i * 10) + "\n"
+    var r1 = parser.parse[Mode.Strict](wide)
+    assert_equal(len(r1), 24)
+    assert_equal(r1["k0"][Kind.Integer], 0)
+    assert_equal(r1["k23"][Kind.Integer], 230)
+    _ = r1
+
+    # 2. Reuse after parse error leaves buffers clean
+    var bad = parser.try_parse[Mode.Strict]("a = 1\na = 2\n")
+    var bad_is_err = bad.is_err()
+    _ = bad^.take_error()
+    assert_true(bad_is_err)
+
+    # 3. Trusted unindexed parse (index_keys=False) still supports lookup & iteration
+    var r2 = parser.parse[Mode.Trusted, index_keys=False](wide)
+    assert_equal(len(r2), 24)
+    assert_equal(r2["k15"][Kind.Integer], 150)
+    _ = r2
+
+    var doc_unindexed = parse_toml[Mode.Trusted, index_keys=False](wide)
+    assert_equal(doc_unindexed["k20"][Kind.Integer], 200)
+    assert_false("missing" in doc_unindexed)
+
+    # 4. Eager reuse with escaped keys, temporals, and AOT
+    var rich = String(
+        '"k\\t1" = "v\\n1"\n'
+        "d = 2026-05-12\n"
+        "dt = 2026-05-12T10:20:30Z\n"
+        "[[items]]\n"
+        "n = 1\n"
+        "[[items]]\n"
+        "n = 2\n"
+    )
+    var r3 = parser.parse[Mode.Eager](rich)
+    rich = String("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")
+    _ = rich^
+    assert_equal(r3["k\t1"][Kind.String], "v\n1")
+    assert_equal(r3["d"][Kind.Date].year, 2026)
+    assert_equal(r3["dt"][Kind.DateTime].time.hour, 10)
+    assert_equal(r3["items"][1]["n"][Kind.Integer], 2)
+    _ = r3
+
+    # 5. Reuse again with tiny doc (ensures no stale keys from previous wide parse)
+    var r4 = parser.parse[Mode.Strict]("only = true\n")
+    assert_equal(len(r4), 1)
+    assert_true(r4["only"][Kind.Boolean])
+    assert_false("k0" in r4)
 
 
 def main() raises:

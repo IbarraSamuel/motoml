@@ -1,6 +1,7 @@
 from .mode import Mode
 from .parser import (
     TomlFile,
+    TomlParser,
     parse_toml,
     parse_toml_file,
     toml_to_tagged_json,

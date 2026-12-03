@@ -24,6 +24,8 @@ from .lexer import (
     SquareBracketOpen,
     Tab,
     _CC_TABLE,
+    _first_match_16,
+    _first_match_16_nonzero,
     is_valid_utf8_fast,
     scan_and_classify_scalar,
     skip_comment,
@@ -54,7 +56,9 @@ def _link_child(mut nodes: List[Node], parent: UInt32, child: UInt32):
         p.last_child = child
 
 
-struct _Parser[strict: Bool, origin: ImmOrigin](Movable, not RegisterPassable):
+struct _Parser[strict: Bool, origin: ImmOrigin, index_keys: Bool = True](
+    Movable, not RegisterPassable
+):
     """Stateful memory-addressed flat-tape parser (`not RegisterPassable` avoids sret copies).
     """
 
@@ -85,18 +89,47 @@ struct _Parser[strict: Bool, origin: ImmOrigin](Movable, not RegisterPassable):
         self.err_msg = String()
 
     @always_inline
-    def _at(self, i: Int) -> Byte __accesses(
-        imm self.ptr, imm self.length, imm Self.origin
+    def __init__(
+        out self,
+        data: Span[Byte, Self.origin],
+        var nodes: List[Node],
+        var key_index: KeyIndex,
+        var array_slots: List[UInt32],
+        var esc_scratch: String,
     ):
+        self.data = data
+        self.ptr = data.unsafe_ptr()
+        self.length = len(data)
+        self.idx = 0
+        var node_cap = max(16, self.length // 12)
+        if node_cap > 524288:
+            node_cap = max(524288, self.length >> 4)
+        nodes.clear()
+        if nodes.capacity() < node_cap:
+            nodes.reserve(node_cap)
+        nodes.append(Node(kind=NodeKind.Table, flags=NodeFlags.DEFINED))
+        key_index.reset()
+        array_slots.clear()
+        esc_scratch.resize(unsafe_uninit_length=0)
+        self.nodes = nodes^
+        self.key_index = key_index^
+        self.array_slots = array_slots^
+        self.esc_scratch = esc_scratch^
+        self.err_msg = String()
+
+    @always_inline
+    def _at(
+        self, i: Int
+    ) -> Byte __accesses(imm self.ptr, imm self.length, imm Self.origin):
         debug_assert(0 <= i and i < self.length, "cursor index out of bounds")
         return self.ptr[unsafe_offset=i]
 
     # --- Cold error formatting (never runs on valid documents) ---
 
     @inline(.never)
-    def _format_error(self, msg: StringSpan, offset: Int) -> String __accesses(
-        imm self.ptr, imm self.length, imm Self.origin
-    ):
+    def _format_error(
+        self, msg: StringSpan, offset: Int
+    ) -> String __accesses(imm self.ptr, imm self.length, imm Self.origin):
         var limit = min(max(offset, 0), self.length)
         var line = 1
         var line_start = 0
@@ -108,7 +141,9 @@ struct _Parser[strict: Bool, origin: ImmOrigin](Movable, not RegisterPassable):
         return String(t"TOML parse error at {line}:{col}: {msg}")
 
     @inline(.never)
-    def _fail(mut self, msg: StringSpan) -> Bool __accesses(
+    def _fail(
+        mut self, msg: StringSpan
+    ) -> Bool __accesses(
         mut self.err_msg,
         imm self.ptr,
         imm self.length,
@@ -119,14 +154,18 @@ struct _Parser[strict: Bool, origin: ImmOrigin](Movable, not RegisterPassable):
         return False
 
     @inline(.never)
-    def _fail_at(mut self, msg: StringSpan, offset: Int) -> Bool __accesses(
+    def _fail_at(
+        mut self, msg: StringSpan, offset: Int
+    ) -> Bool __accesses(
         mut self.err_msg, imm self.ptr, imm self.length, imm Self.origin
     ):
         self.err_msg = self._format_error(msg, offset)
         return False
 
     @inline(.never)
-    def _fail_node(mut self, msg: StringSpan) -> UInt32 __accesses(
+    def _fail_node(
+        mut self, msg: StringSpan
+    ) -> UInt32 __accesses(
         mut self.err_msg,
         imm self.ptr,
         imm self.length,
@@ -137,7 +176,9 @@ struct _Parser[strict: Bool, origin: ImmOrigin](Movable, not RegisterPassable):
         return NO_NODE
 
     @inline(.never)
-    def _fail_invalid_scalar(mut self, start: Int) -> UInt32 __accesses(
+    def _fail_invalid_scalar(
+        mut self, start: Int
+    ) -> UInt32 __accesses(
         mut self.err_msg,
         imm self.data,
         imm self.ptr,
@@ -180,6 +221,18 @@ struct _Parser[strict: Bool, origin: ImmOrigin](Movable, not RegisterPassable):
     @always_inline
     def into_tape(deinit self) -> _ParsedTape:
         return _ParsedTape(self.nodes^, self.key_index^, self.array_slots^)
+
+    @always_inline
+    def into_workspace(
+        deinit self,
+    ) -> Tuple[List[Node], KeyIndex, List[UInt32], String, String]:
+        return (
+            self.nodes^,
+            self.key_index^,
+            self.array_slots^,
+            self.esc_scratch^,
+            self.err_msg^,
+        )
 
     # --- Key scanning ---
 
@@ -344,7 +397,7 @@ struct _Parser[strict: Bool, origin: ImmOrigin](Movable, not RegisterPassable):
             )
             if dup != NO_NODE:
                 return self._fail_duplicate_key[in_inline_table](final_kseg)
-        else:
+        elif Self.index_keys:
             _ = self.key_index.find_or_insert[False](
                 parent,
                 final_kseg,
@@ -353,6 +406,19 @@ struct _Parser[strict: Bool, origin: ImmOrigin](Movable, not RegisterPassable):
                 self.data,
                 self.esc_scratch,
             )
+        else:
+            if (
+                self.nodes.unsafe_ptr()[unsafe_offset=Int(parent)].flags
+                & NodeFlags.INDEXED
+            ) != 0:
+                _ = self.key_index.find_or_insert[False](
+                    parent,
+                    final_kseg,
+                    val_idx,
+                    self.nodes,
+                    self.data,
+                    self.esc_scratch,
+                )
 
         ref vnode = self.nodes.unsafe_ptr()[unsafe_offset=Int(val_idx)]
         vnode.key_start = final_kseg.start
@@ -430,12 +496,12 @@ struct _Parser[strict: Bool, origin: ImmOrigin](Movable, not RegisterPassable):
                 if not is_literal:
                     stop |= v.eq(Escape)
                 comptime if Self.strict:
-                    stop |= (v.lt(0x20) & v.ne(0x09) & v.ne(0x0A)) | v.eq(0x7F)
-                if not any(stop):
+                    stop |= (v.lt(0x20) & v.ne(0x0A)) | v.eq(0x7F)
+                var off = _first_match_16(stop)
+                if off == W:
                     self.idx += W
                 else:
-                    var mask = pack_bits(stop)
-                    self.idx += Int(count_trailing_zeros(mask))
+                    self.idx += off
                     break
             if self.idx >= n:
                 break
@@ -514,15 +580,37 @@ struct _Parser[strict: Bool, origin: ImmOrigin](Movable, not RegisterPassable):
             comptime if not is_literal:
                 stop |= v.eq(Escape)
             comptime if Self.strict:
-                stop |= (v.lt(0x20) & v.ne(0x09)) | v.eq(0x7F)
+                stop |= v.lt(0x20) | v.eq(0x7F)
             if not any(stop):
                 idx += W
                 continue
 
+            # 1-shot fast exit for the >95% case where the first stop is the closing quote.
+            var first_off = _first_match_16_nonzero(stop)
+            var first_cur = idx + first_off
+            if ptr[unsafe_offset=first_cur] == quote:
+                var v_len = first_cur - start
+                self.idx = first_cur + 1
+                var flags: UInt8 = NodeFlags.LITERAL if is_literal else 0
+                if has_escape:
+                    flags |= NodeFlags.HAS_ESCAPE
+                var node_idx = UInt32(len(self.nodes))
+                self.nodes.append(
+                    Node(
+                        kind=NodeKind.String,
+                        flags=flags,
+                        start=UInt32(start),
+                        len=UInt32(v_len),
+                    )
+                )
+                return node_idx
+
+            # Dense escapes or special bytes in this 16-byte chunk: process all hits
+            # in a single bitmask pass without reloading the vector.
             var mask = pack_bits(stop)
             var base = idx
-            var m = UInt32(mask)
-            var pos = 0
+            var m = UInt32(mask) >> UInt32(first_off)
+            var pos = first_off
             while m != 0:
                 var step = Int(count_trailing_zeros(m))
                 var cur = base + pos + step
@@ -1027,12 +1115,14 @@ struct _Parser[strict: Bool, origin: ImmOrigin](Movable, not RegisterPassable):
                 return False
 
             if (
-                self.idx + 1 < n
+                self.idx + 3 < n
                 and self.ptr[unsafe_offset=self.idx] == Space
                 and self.ptr[unsafe_offset=self.idx + 1] == Equal
+                and self.ptr[unsafe_offset=self.idx + 2] == Space
+                and self.ptr[unsafe_offset=self.idx + 3] > Space
             ):
-                self.idx += 2
-                var val_idx = self._parse_value_node(0)
+                self.idx += 3
+                var val_idx = self._parse_value_at_cursor(0)
                 if val_idx == NO_NODE:
                     return False
                 if not self._insert_value_key[False](curr_table, seg, val_idx):
@@ -1111,11 +1201,40 @@ struct _ParsedTape(Movable):
 
 
 def _parse_tape[
-    strict: Bool = True
+    strict: Bool = True,
+    index_keys: Bool = True,
 ](content: Span[Byte, _]) -> Result[_ParsedTape]:
     """Parse TOML bytes into a flat tape (`strict=True` for full TOML 1.1 checks).
     """
-    var parser = _Parser[strict, content.origin](content)
+    var parser = _Parser[strict, content.origin, index_keys](content)
     if not parser.parse_document():
         return .Err(parser^.into_error())
     return .Ok(parser^.into_tape())
+
+
+def _parse_tape_into[
+    strict: Bool = True,
+    index_keys: Bool = True,
+](
+    content: Span[Byte, _],
+    mut nodes: List[Node],
+    mut key_index: KeyIndex,
+    mut array_slots: List[UInt32],
+    mut esc_scratch: String,
+) -> Result[NoneType]:
+    """Parse TOML bytes into caller-owned reusable tape buffers (zero steady-state allocations).
+    """
+    var parser = _Parser[strict, content.origin, index_keys](
+        content, nodes^, key_index^, array_slots^, esc_scratch^
+    )
+    var ok = parser.parse_document()
+    var out_nodes, out_ki, out_slots, out_scratch, err_msg = (
+        parser^.into_workspace()
+    )
+    nodes = out_nodes^
+    key_index = out_ki^
+    array_slots = out_slots^
+    esc_scratch = out_scratch^
+    if not ok:
+        return .Err(Error(err_msg^))
+    return .Ok(None)

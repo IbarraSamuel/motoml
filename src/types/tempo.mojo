@@ -2,7 +2,9 @@
 and their zero-allocation validators, decoders, and formatters."""
 
 from std.collections import Array, Span
+from std.memory import bitcast
 from ..result import ScalarResult
+from ..tape.fast_float import _is_4_digits, _parse_4_digits
 
 comptime _DIGIT_PAIRS: StaticString = (
     "0001020304050607080910111213141516171819"
@@ -16,8 +18,7 @@ comptime _DIGIT_PAIRS: StaticString = (
 @always_inline
 def _put_2d(v: Int, dst: MutPointer[Byte, _], offset: Int):
     var dp = _DIGIT_PAIRS.unsafe_ptr().unsafe_offset(v * 2)
-    dst[unsafe_offset=offset] = dp[unsafe_offset=0]
-    dst[unsafe_offset=offset + 1] = dp[unsafe_offset=1]
+    dst.unsafe_store[width=2](offset, dp.unsafe_load[width=2](0))
 
 
 @always_inline
@@ -108,44 +109,28 @@ def _u2digits(ptr: Pointer[Byte, _], offset: Int) -> Int:
 
 @always_inline
 def _u4digits(ptr: Pointer[Byte, _], offset: Int) -> Int:
-    return (
-        Int(ptr[unsafe_offset=offset] - Byte(ord("0"))) * 1000
-        + Int(ptr[unsafe_offset=offset + 1] - Byte(ord("0"))) * 100
-        + Int(ptr[unsafe_offset=offset + 2] - Byte(ord("0"))) * 10
-        + Int(ptr[unsafe_offset=offset + 3] - Byte(ord("0")))
+    return Int(
+        _parse_4_digits(
+            bitcast[DType.uint32, 1](ptr.unsafe_load[width=4](offset))
+        )
     )
 
 
 @always_inline
 def _parse_2digits(ptr: Pointer[Byte, _], offset: Int) -> Int:
-    var b0 = ptr[unsafe_offset=offset]
-    var b1 = ptr[unsafe_offset=offset + 1]
-    if not (Byte(ord("0")) <= b0 <= Byte(ord("9"))) or not (
-        Byte(ord("0")) <= b1 <= Byte(ord("9"))
-    ):
+    var d0 = ptr[unsafe_offset=offset] - Byte(ord("0"))
+    var d1 = ptr[unsafe_offset=offset + 1] - Byte(ord("0"))
+    if d0 > 9 or d1 > 9:
         return -1
-    return Int(b0 - Byte(ord("0"))) * 10 + Int(b1 - Byte(ord("0")))
+    return Int(d0) * 10 + Int(d1)
 
 
 @always_inline
 def _parse_4digits(ptr: Pointer[Byte, _], offset: Int) -> Int:
-    var b0 = ptr[unsafe_offset=offset]
-    var b1 = ptr[unsafe_offset=offset + 1]
-    var b2 = ptr[unsafe_offset=offset + 2]
-    var b3 = ptr[unsafe_offset=offset + 3]
-    if (
-        not (Byte(ord("0")) <= b0 <= Byte(ord("9")))
-        or not (Byte(ord("0")) <= b1 <= Byte(ord("9")))
-        or not (Byte(ord("0")) <= b2 <= Byte(ord("9")))
-        or not (Byte(ord("0")) <= b3 <= Byte(ord("9")))
-    ):
+    var w = bitcast[DType.uint32, 1](ptr.unsafe_load[width=4](offset))
+    if not _is_4_digits(w):
         return -1
-    return (
-        Int(b0 - Byte(ord("0"))) * 1000
-        + Int(b1 - Byte(ord("0"))) * 100
-        + Int(b2 - Byte(ord("0"))) * 10
-        + Int(b3 - Byte(ord("0")))
-    )
+    return Int(_parse_4_digits(w))
 
 
 @always_inline

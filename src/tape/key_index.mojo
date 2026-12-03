@@ -251,6 +251,14 @@ struct KeyIndex(Movable, not RegisterPassable):
         self.mask = 0
         self.grow_at = 0
 
+    @always_inline
+    def reset(mut self):
+        """Clear all entries while retaining allocated slot capacity for reuse.
+        """
+        if self.count > 0:
+            unsafe_memset_zero(self.slots.unsafe_ptr(), len(self.slots))
+            self.count = 0
+
     @inline(.never)
     def _init_or_grow(mut self, doc_len: Int):
         var old_cap = len(self.slots)

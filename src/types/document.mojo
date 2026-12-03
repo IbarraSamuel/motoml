@@ -16,7 +16,7 @@ from ..tape.decode import (
     decode_string_to_buf_unchecked,
     decode_time_unchecked,
 )
-from ..tape.key_index import KEY_ESCAPE_BIT
+from ..tape.key_index import KEY_ESCAPE_BIT, KeyIndex
 from ..tape.node import NO_NODE, Node, NodeFlags, NodeKind
 from ..tape.reader import _ParsedTape
 from .store import _Store
@@ -70,9 +70,7 @@ struct TomlDocument[
                 origin_of(self)
             ]()
         else:
-            doc_p = self.data.unsafe_ptr().unsafe_origin_cast[
-                origin_of(self)
-            ]()
+            doc_p = self.data.unsafe_ptr().unsafe_origin_cast[origin_of(self)]()
         return Toml[origin_of(self), Self.mode](
             doc_p,
             self.nodes.unsafe_ptr().unsafe_origin_cast[origin_of(self)](),
@@ -81,9 +79,7 @@ struct TomlDocument[
         )
 
     @always_inline
-    def __getitem__(
-        self, key: StringSpan
-    ) -> Toml[origin_of(self), Self.mode]:
+    def __getitem__(self, key: StringSpan) -> Toml[origin_of(self), Self.mode]:
         return self.root()[key]
 
     @always_inline
@@ -119,9 +115,7 @@ struct TomlDocument[
     @always_inline
     def eager_items(
         self,
-    ) -> TomlStrItemIter[origin_of(self)] where (
-        Self.mode == Mode.Eager
-    ):
+    ) -> TomlStrItemIter[origin_of(self)] where Self.mode == Mode.Eager:
         return self.root().eager_items()
 
     @always_inline
@@ -137,9 +131,7 @@ struct TomlDocument[
     @always_inline
     def eager_keys(
         self,
-    ) -> TomlStrKeyIter[origin_of(self)] where (
-        Self.mode == Mode.Eager
-    ):
+    ) -> TomlStrKeyIter[origin_of(self)] where Self.mode == Mode.Eager:
         return self.root().eager_keys()
 
     @always_inline
@@ -172,10 +164,15 @@ struct TomlDocument[
         self.root().write_to(w)
 
 
-def _materialize(
-    data: Span[Byte, _], var tape: _ParsedTape
-) -> TomlDocument[Mode.Eager, ImmUntrackedOrigin]:
-    """Single-pass in-place materializer converting a Strict-validated tape into `Mode.Eager`.
+def _materialize_into(
+    data: Span[Byte, _],
+    mut nodes: List[Node],
+    mut key_index: KeyIndex,
+    mut arena: List[Byte],
+    mut array_slots: List[UInt32],
+    mut temporals: List[DateTime],
+):
+    """Single-pass in-place materializer populating caller-owned `Eager` buffers.
 
     Invariant: every TOML 1.1 escape sequence decodes to strictly fewer UTF-8
     bytes than its raw representation, and every node's key/string span is a
@@ -183,19 +180,20 @@ def _materialize(
     their own disjoint spans within `arena[0..src_len]` with zero extra memory
     and no pre-scan pass.
     """
-    var nodes, key_index, array_slots = tape^.into_parts()
     var n_nodes = len(nodes)
     var n_ptr = nodes.unsafe_ptr()
     var src_len = len(data)
 
-    var arena = List[Byte](capacity=src_len)
+    arena.clear()
     if src_len > 0:
+        if arena.capacity() < src_len:
+            arena.reserve(src_len)
         arena.resize(unsafe_uninit_length=src_len)
         unsafe_memcpy(
             dest=arena.unsafe_ptr(), src=data.unsafe_ptr(), count=src_len
         )
 
-    var temporals = List[DateTime]()
+    temporals.clear()
     var src_ptr = data.unsafe_ptr()
     var arena_ptr = arena.unsafe_ptr()
     var any_escaped_key = False
@@ -276,6 +274,8 @@ def _materialize(
                     unsafe_ptr=src_ptr.unsafe_offset(Int(node.start)),
                     length=Int(node.len),
                 )
+                if len(temporals) == 0 and temporals.capacity() < 16:
+                    temporals.reserve(max(16, n_nodes >> 2))
                 var idx = UInt32(len(temporals))
                 temporals.append(
                     DateTime(
@@ -291,6 +291,8 @@ def _materialize(
                     unsafe_ptr=src_ptr.unsafe_offset(Int(node.start)),
                     length=Int(node.len),
                 )
+                if len(temporals) == 0 and temporals.capacity() < 16:
+                    temporals.reserve(max(16, n_nodes >> 2))
                 var idx = UInt32(len(temporals))
                 temporals.append(decode_datetime_unchecked(raw_b))
                 node.start = idx
@@ -321,6 +323,16 @@ def _materialize(
                     unsafe_offset=Int(slot.node_idx)
                 ].key_len
 
+
+def _materialize(
+    data: Span[Byte, _], var tape: _ParsedTape
+) -> TomlDocument[Mode.Eager, ImmUntrackedOrigin]:
+    """Single-pass in-place materializer converting a Strict-validated tape into `Mode.Eager`.
+    """
+    var nodes, key_index, array_slots = tape^.into_parts()
+    var arena = List[Byte]()
+    var temporals = List[DateTime]()
+    _materialize_into(data, nodes, key_index, arena, array_slots, temporals)
     var store = _Store(key_index^, arena^, array_slots^, temporals^)
     return TomlDocument[Mode.Eager, ImmUntrackedOrigin](
         Span[Byte, ImmUntrackedOrigin](), nodes^, store^, 0

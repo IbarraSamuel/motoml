@@ -14,6 +14,7 @@ from std.collections import Array, Span
 from std.memory import ImmPointer, Pointer, bitcast, pack_bits, unsafe_memcpy
 from std.sys.info import CompilationTarget
 from std.sys.intrinsics import llvm_intrinsic
+from .fast_float import _parse_4_digits
 from .node import NodeKind
 
 comptime _SIMD_W: Int = 16
@@ -31,6 +32,20 @@ def _simd16_to_u64x2(mask: SIMD[DType.bool, 16]) -> SIMD[DType.uint64, 2]:
     and `any()`'s `umaxv`, lowering to direct `fmov` + `orr` + `ctz >> 3`.
     """
     return bitcast[DType.uint64, 2](mask.select(_U8x16(0xFF), _U8x16(0)))
+
+
+@inline(.always)
+def _first_match_16_nonzero(mask: SIMD[DType.bool, 16]) -> Int:
+    """Return index `[0..15]` of first True lane when caller already verified `any(mask)`.
+    """
+    comptime if CompilationTarget.has_neon():
+        var m = _simd16_to_u64x2(mask)
+        var lo = m[0]
+        if lo != 0:
+            return Int(count_trailing_zeros(lo) >> 3)
+        return 8 + Int(count_trailing_zeros(m[1]) >> 3)
+    else:
+        return Int(count_trailing_zeros(pack_bits(mask)))
 
 
 @inline(.always)
@@ -575,6 +590,11 @@ def _scan_time_from(ptr: Pointer[Byte, _], n: Int, mut pos: Int) -> Bool:
     return True
 
 
+comptime _DAYS_IN_MONTH: StaticString = (
+    "\x00\x1f\x1c\x1f\x1e\x1f\x1e\x1f\x1f\x1e\x1f\x1e\x1f"
+)
+
+
 def _scan_date_or_datetime(
     ptr: Pointer[Byte, _],
     sp_ptr: Pointer[Byte, _],
@@ -589,18 +609,15 @@ def _scan_date_or_datetime(
     var day = _dec_2digits(ptr, start + 8)
     if month < 1 or month > 12 or day < 1:
         return (0, NodeKind.Empty, 0)
-    var year = (
-        Int(ptr[unsafe_offset=start] - Byte(ord("0"))) * 1000
-        + Int(ptr[unsafe_offset=start + 1] - Byte(ord("0"))) * 100
-        + Int(ptr[unsafe_offset=start + 2] - Byte(ord("0"))) * 10
-        + Int(ptr[unsafe_offset=start + 3] - Byte(ord("0")))
-    )
-    var days_in_month = 31
-    if month == 4 or month == 6 or month == 9 or month == 11:
-        days_in_month = 30
-    elif month == 2:
-        var leap = (year % 4 == 0) and (year % 100 != 0 or year % 400 == 0)
-        days_in_month = 29 if leap else 28
+    var days_in_month = Int(_DAYS_IN_MONTH.unsafe_ptr()[unsafe_offset=month])
+    if month == 2:
+        var year = Int(
+            _parse_4_digits(
+                bitcast[DType.uint32, 1](ptr.unsafe_load[width=4](start))
+            )
+        )
+        if (year & 3) == 0 and (year % 100 != 0 or year % 400 == 0):
+            days_in_month = 29
     if day > days_in_month:
         return (0, NodeKind.Empty, 0)
 

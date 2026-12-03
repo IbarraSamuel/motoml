@@ -10,13 +10,16 @@ returns a `Result` (useful for compile-time parsing or branch-based handling).
 """
 
 from std.builtin.variadics import TypeList, _MLIR
-from std.collections import Optional, Span
+from std.collections import List, Optional, Span
+from std.memory import Pointer
 from std.utils import Variant
 from .mmap_file import MappedFile
 from .mode import Mode
 from .result import Result
-from .tape.reader import _parse_tape
-from .types.document import TomlDocument, _materialize
+from .tape.key_index import KeyIndex
+from .tape.node import Node
+from .tape.reader import _parse_tape, _parse_tape_into
+from .types.document import TomlDocument, _materialize, _materialize_into
 from .types.store import _Store
 from .types.view import (
     Toml,
@@ -60,9 +63,7 @@ struct TomlFile[mode: Mode = Mode.Strict](Movable, Sized, Writable):
         )
 
     @always_inline
-    def __getitem__(
-        self, key: StringSpan
-    ) -> Toml[origin_of(self), Self.mode]:
+    def __getitem__(self, key: StringSpan) -> Toml[origin_of(self), Self.mode]:
         return self.root()[key]
 
     @always_inline
@@ -96,9 +97,7 @@ struct TomlFile[mode: Mode = Mode.Strict](Movable, Sized, Writable):
     @always_inline
     def eager_items(
         self,
-    ) -> TomlStrItemIter[origin_of(self)] where (
-        Self.mode == Mode.Eager
-    ):
+    ) -> TomlStrItemIter[origin_of(self)] where Self.mode == Mode.Eager:
         return self.root().eager_items()
 
     @always_inline
@@ -114,9 +113,7 @@ struct TomlFile[mode: Mode = Mode.Strict](Movable, Sized, Writable):
     @always_inline
     def eager_keys(
         self,
-    ) -> TomlStrKeyIter[origin_of(self)] where (
-        Self.mode == Mode.Eager
-    ):
+    ) -> TomlStrKeyIter[origin_of(self)] where Self.mode == Mode.Eager:
         return self.root().eager_keys()
 
     @always_inline
@@ -149,18 +146,140 @@ struct TomlFile[mode: Mode = Mode.Strict](Movable, Sized, Writable):
         self.root().write_to(w)
 
 
+struct TomlParser(Movable):
+    """Reusable flat-tape TOML 1.1 parser retaining internal tape and store buffers.
+
+    Reuses `nodes`, `key_index`, `array_slots`, `esc_scratch`, `arena`, and
+    `temporals` across repeated parses to eliminate per-call heap allocations.
+    The returned `Toml` view borrows the parser (and source text in lazy modes),
+    enforcing lifetime safety at compile time.
+    """
+
+    var nodes: List[Node]
+    var store: _Store
+    var esc_scratch: String
+
+    def __init__(out self, capacity: Int = 0):
+        self.nodes = List[Node](capacity=capacity)
+        self.store = _Store(KeyIndex())
+        self.esc_scratch = String()
+
+    def try_parse[
+        mode: Mode = Mode.Strict,
+        *,
+        index_keys: Bool = True,
+    ](mut self, data: StringSpan) -> Result[
+        Toml[origin_of(self, data.origin), mode]
+    ] where (mode != Mode.Eager):
+        """Parse TOML text reusing internal tape buffers, returning a lazy `Toml` view.
+        """
+        comptime strict = mode != Mode.Trusted
+        var bytes = data.as_bytes()
+        var res = _parse_tape_into[strict, index_keys](
+            bytes,
+            self.nodes,
+            self.store.key_index,
+            self.store.array_slots,
+            self.esc_scratch,
+        )
+        if case .Err(_) = res:
+            return .Err(res^.unsafe_take_error())
+        _ = res^.unsafe_take_value()
+        comptime out_origin = origin_of(self, data.origin)
+        return .Ok(
+            Toml[out_origin, mode](
+                bytes.unsafe_ptr().unsafe_origin_cast[out_origin](),
+                self.nodes.unsafe_ptr()
+                .unsafe_mut_cast[False]()
+                .unsafe_origin_cast[out_origin](),
+                Pointer(to=self.store)
+                .unsafe_mut_cast[False]()
+                .unsafe_origin_cast[out_origin](),
+                0,
+            )
+        )
+
+    def try_parse[
+        mode: Mode,
+    ](mut self, data: StringSpan) -> Result[
+        Toml[origin_of(self), Mode.Eager]
+    ] where (mode == Mode.Eager):
+        """Parse TOML text strictly and materialize into reusable `Mode.Eager` buffers.
+        """
+        var bytes = data.as_bytes()
+        var res = _parse_tape_into[True, True](
+            bytes,
+            self.nodes,
+            self.store.key_index,
+            self.store.array_slots,
+            self.esc_scratch,
+        )
+        if case .Err(_) = res:
+            return .Err(res^.unsafe_take_error())
+        _ = res^.unsafe_take_value()
+        _materialize_into(
+            bytes,
+            self.nodes,
+            self.store.key_index,
+            self.store.arena,
+            self.store.array_slots,
+            self.store.temporals,
+        )
+        comptime out_origin = origin_of(self)
+        return .Ok(
+            Toml[out_origin, Mode.Eager](
+                self.store.arena.unsafe_ptr()
+                .unsafe_mut_cast[False]()
+                .unsafe_origin_cast[out_origin](),
+                self.nodes.unsafe_ptr()
+                .unsafe_mut_cast[False]()
+                .unsafe_origin_cast[out_origin](),
+                Pointer(to=self.store)
+                .unsafe_mut_cast[False]()
+                .unsafe_origin_cast[out_origin](),
+                0,
+            )
+        )
+
+    @always_inline
+    def parse[
+        mode: Mode = Mode.Strict,
+        *,
+        index_keys: Bool = True,
+    ](mut self, data: StringSpan) raises -> Toml[
+        origin_of(self, data.origin), mode
+    ] where (mode != Mode.Eager):
+        """Parse TOML text reusing internal buffers, raising on invalid TOML."""
+        return self.try_parse[mode, index_keys=index_keys](data).take()
+
+    @always_inline
+    def parse[
+        mode: Mode,
+    ](mut self, data: StringSpan) raises -> Toml[
+        origin_of(self), Mode.Eager
+    ] where (mode == Mode.Eager):
+        """Parse TOML text strictly into reusable `Mode.Eager` buffers, raising on error.
+        """
+        return self.try_parse[Mode.Eager](data).take()
+
+
 def try_parse_toml[
     mode: Mode = Mode.Strict,
+    *,
+    index_keys: Bool = True,
 ](
     data: StringSpan,
 ) -> Result[TomlDocument[mode, data.origin]] where (
     mode != Mode.Eager
 ):
     """Parse TOML text into a lazy `TomlDocument` borrowing `data`, returning `Result`.
+
+    Pass `index_keys=False` with `Mode.Trusted` to skip leaf-table `KeyIndex`
+    hashing when wide-table random lookups are not needed.
     """
     comptime strict = mode != Mode.Trusted
     var bytes = data.as_bytes()
-    var tape_res = _parse_tape[strict](bytes)
+    var tape_res = _parse_tape[strict, index_keys](bytes)
     if case .Err(_) = tape_res:
         return .Err(tape_res^.unsafe_take_error())
     var nodes, key_index, array_slots = (
@@ -195,6 +314,8 @@ def try_parse_toml[
 @always_inline
 def parse_toml[
     mode: Mode = Mode.Strict,
+    *,
+    index_keys: Bool = True,
 ](
     data: StringSpan,
 ) raises -> TomlDocument[mode, data.origin] where (
@@ -202,7 +323,7 @@ def parse_toml[
 ):
     """Parse TOML text into a lazy `TomlDocument` borrowing `data`, raising on error.
     """
-    return try_parse_toml[mode](data).take()
+    return try_parse_toml[mode, index_keys=index_keys](data).take()
 
 
 @always_inline
