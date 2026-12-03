@@ -1,9 +1,55 @@
-"""Low-level SIMD scanner and lexical classification helpers for TOML 1.1."""
+"""Low-level SIMD scanner and lexical classification helpers for TOML 1.1.
+
+Credits:
+- Vectorized UTF-8 validation implements the Keiser-Lemire lookup algorithm:
+  John Keiser & Daniel Lemire (2020), "Validating UTF-8 In Less Than One
+  Instruction Per Byte" (simdjson / simdutf, Apache-2.0).
+- Mojo `_dynamic_shuffle` + `llvm.usub.sat` + comptime-interpreter guard pattern
+  adapted from Brian Grenier's EmberJson (https://github.com/bgreni/EmberJson,
+  Apache-2.0).
+"""
 
 from std.bit import count_trailing_zeros
-from std.collections.string._utf8 import _is_valid_utf8
-from std.memory import pack_bits
+from std.collections import Array, Span
+from std.memory import ImmPointer, Pointer, bitcast, pack_bits, unsafe_memcpy
+from std.sys.info import CompilationTarget
+from std.sys.intrinsics import llvm_intrinsic
 from .node import NodeKind
+
+comptime _SIMD_W: Int = 16
+comptime _U8x16 = SIMD[DType.uint8, 16]
+comptime _HAS_BYTE_SHUFFLE = (
+    CompilationTarget.has_neon() or CompilationTarget.has_avx2()
+)
+
+
+@inline(.always)
+def _simd16_to_u64x2(mask: SIMD[DType.bool, 16]) -> SIMD[DType.uint64, 2]:
+    """Reinterpret a 16-lane boolean mask as two `UInt64`s (0xFF per matching byte).
+
+    On ARM64 NEON this avoids `pack_bits`'s multi-instruction horizontal reduction
+    and `any()`'s `umaxv`, lowering to direct `fmov` + `orr` + `ctz >> 3`.
+    """
+    return bitcast[DType.uint64, 2](mask.select(_U8x16(0xFF), _U8x16(0)))
+
+
+@inline(.always)
+def _first_match_16(mask: SIMD[DType.bool, 16]) -> Int:
+    """Return index `[0..15]` of first True lane, or `16` if none match."""
+    comptime if CompilationTarget.has_neon():
+        var m = _simd16_to_u64x2(mask)
+        var lo = m[0]
+        var hi = m[1]
+        if (lo | hi) == 0:
+            return 16
+        if lo != 0:
+            return Int(count_trailing_zeros(lo) >> 3)
+        return 8 + Int(count_trailing_zeros(hi) >> 3)
+    else:
+        if not any(mask):
+            return 16
+        return Int(count_trailing_zeros(pack_bits(mask)))
+
 
 comptime SquareBracketOpen = Byte(ord("["))
 comptime SquareBracketClose = Byte(ord("]"))
@@ -74,32 +120,220 @@ comptime _SCALAR_TABLE: StaticString = (
 )
 
 
-@always_inline
-def _validate_utf8_non_ascii(
-    ptr: ImmPointer[Byte, _], start: Int, n: Int
-) -> Bool:
-    """Fast inline UTF-8 validation resuming into 64-byte ASCII SIMD scan as soon as ASCII returns.
-    """
-    var i = start
+# --- Keiser-Lemire Vectorized UTF-8 Validator ---
+
+comptime _UTF8_TOO_SHORT: UInt8 = 1 << 0
+comptime _UTF8_TOO_LONG: UInt8 = 1 << 1
+comptime _UTF8_OVERLONG_3: UInt8 = 1 << 2
+comptime _UTF8_TOO_LARGE: UInt8 = 1 << 3
+comptime _UTF8_SURROGATE: UInt8 = 1 << 4
+comptime _UTF8_OVERLONG_2: UInt8 = 1 << 5
+comptime _UTF8_TOO_LARGE_1000: UInt8 = 1 << 6
+comptime _UTF8_OVERLONG_4: UInt8 = 1 << 6
+comptime _UTF8_TWO_CONTS: UInt8 = 1 << 7
+comptime _UTF8_CARRY: UInt8 = _UTF8_TOO_SHORT | _UTF8_TOO_LONG | _UTF8_TWO_CONTS
+
+comptime _UTF8_B1_HI = _U8x16(
+    _UTF8_TOO_LONG,
+    _UTF8_TOO_LONG,
+    _UTF8_TOO_LONG,
+    _UTF8_TOO_LONG,
+    _UTF8_TOO_LONG,
+    _UTF8_TOO_LONG,
+    _UTF8_TOO_LONG,
+    _UTF8_TOO_LONG,
+    _UTF8_TWO_CONTS,
+    _UTF8_TWO_CONTS,
+    _UTF8_TWO_CONTS,
+    _UTF8_TWO_CONTS,
+    _UTF8_TOO_SHORT | _UTF8_OVERLONG_2,
+    _UTF8_TOO_SHORT,
+    _UTF8_TOO_SHORT | _UTF8_OVERLONG_3 | _UTF8_SURROGATE,
+    _UTF8_TOO_SHORT | _UTF8_TOO_LARGE | _UTF8_TOO_LARGE_1000 | _UTF8_OVERLONG_4,
+)
+
+comptime _UTF8_B1_LO = _U8x16(
+    _UTF8_CARRY | _UTF8_OVERLONG_3 | _UTF8_OVERLONG_2 | _UTF8_OVERLONG_4,
+    _UTF8_CARRY | _UTF8_OVERLONG_2,
+    _UTF8_CARRY,
+    _UTF8_CARRY,
+    _UTF8_CARRY | _UTF8_TOO_LARGE,
+    _UTF8_CARRY | _UTF8_TOO_LARGE | _UTF8_TOO_LARGE_1000,
+    _UTF8_CARRY | _UTF8_TOO_LARGE | _UTF8_TOO_LARGE_1000,
+    _UTF8_CARRY | _UTF8_TOO_LARGE | _UTF8_TOO_LARGE_1000,
+    _UTF8_CARRY | _UTF8_TOO_LARGE | _UTF8_TOO_LARGE_1000,
+    _UTF8_CARRY | _UTF8_TOO_LARGE | _UTF8_TOO_LARGE_1000,
+    _UTF8_CARRY | _UTF8_TOO_LARGE | _UTF8_TOO_LARGE_1000,
+    _UTF8_CARRY | _UTF8_TOO_LARGE | _UTF8_TOO_LARGE_1000,
+    _UTF8_CARRY | _UTF8_TOO_LARGE | _UTF8_TOO_LARGE_1000,
+    _UTF8_CARRY | _UTF8_TOO_LARGE | _UTF8_TOO_LARGE_1000 | _UTF8_SURROGATE,
+    _UTF8_CARRY | _UTF8_TOO_LARGE | _UTF8_TOO_LARGE_1000,
+    _UTF8_CARRY | _UTF8_TOO_LARGE | _UTF8_TOO_LARGE_1000,
+)
+
+comptime _UTF8_B2_HI = _U8x16(
+    _UTF8_TOO_SHORT,
+    _UTF8_TOO_SHORT,
+    _UTF8_TOO_SHORT,
+    _UTF8_TOO_SHORT,
+    _UTF8_TOO_SHORT,
+    _UTF8_TOO_SHORT,
+    _UTF8_TOO_SHORT,
+    _UTF8_TOO_SHORT,
+    _UTF8_TOO_LONG
+    | _UTF8_OVERLONG_2
+    | _UTF8_TWO_CONTS
+    | _UTF8_OVERLONG_3
+    | _UTF8_TOO_LARGE_1000
+    | _UTF8_OVERLONG_4,
+    _UTF8_TOO_LONG
+    | _UTF8_OVERLONG_2
+    | _UTF8_TWO_CONTS
+    | _UTF8_OVERLONG_3
+    | _UTF8_TOO_LARGE,
+    _UTF8_TOO_LONG
+    | _UTF8_OVERLONG_2
+    | _UTF8_TWO_CONTS
+    | _UTF8_SURROGATE
+    | _UTF8_TOO_LARGE,
+    _UTF8_TOO_LONG
+    | _UTF8_OVERLONG_2
+    | _UTF8_TWO_CONTS
+    | _UTF8_SURROGATE
+    | _UTF8_TOO_LARGE,
+    _UTF8_TOO_SHORT,
+    _UTF8_TOO_SHORT,
+    _UTF8_TOO_SHORT,
+    _UTF8_TOO_SHORT,
+)
+
+comptime _UTF8_MAX_VALUE = _U8x16(
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    0xEF,
+    0xDF,
+    0xBF,
+)
+
+
+@inline(.always)
+def _satsub16(a: _U8x16, b: _U8x16) -> _U8x16:
+    return llvm_intrinsic["llvm.usub.sat.v16i8", _U8x16](a, b)
+
+
+@inline(.always)
+def _prev16[n: Int](prev: _U8x16, cur: _U8x16) -> _U8x16:
+    return prev.join(cur).slice[16, offset=16 - n]()
+
+
+@inline(.always)
+def _utf8_check_chunk16(cur: _U8x16, prev: _U8x16, mut err: _U8x16):
+    var prev1 = _prev16[1](prev, cur)
+    var sc = (
+        _UTF8_B1_HI._dynamic_shuffle(prev1 >> 4)
+        & _UTF8_B1_LO._dynamic_shuffle(prev1 & _U8x16(0x0F))
+        & _UTF8_B2_HI._dynamic_shuffle(cur >> 4)
+    )
+    var prev2 = _prev16[2](prev, cur)
+    var prev3 = _prev16[3](prev, cur)
+    var must23 = _satsub16(prev2, _U8x16(0xE0 - 0x80)) | _satsub16(
+        prev3, _U8x16(0xF0 - 0x80)
+    )
+    err |= (must23 & _U8x16(0x80)) ^ sc
+
+
+@inline(.always)
+def _utf8_step16(
+    cur: _U8x16,
+    mut prev: _U8x16,
+    mut prev_incomplete: _U8x16,
+    mut err: _U8x16,
+):
+    if (cur & _U8x16(0x80)).reduce_or() == 0:
+        err |= prev_incomplete
+    else:
+        _utf8_check_chunk16(cur, prev, err)
+    prev_incomplete = _satsub16(cur, _UTF8_MAX_VALUE)
+    prev = cur
+
+
+def _is_valid_utf8_simd16(ptr: ImmPointer[Byte, _], n: Int) -> Bool:
+    var err = _U8x16(0)
+    var prev = _U8x16(0)
+    var prev_incomplete = _U8x16(0)
+    var i = 0
+
+    # 64-byte unrolled ASCII fast path (4x 16-byte vectors).
+    while i + 64 <= n:
+        var c0 = ptr.unsafe_load[width=16](i)
+        var c1 = ptr.unsafe_load[width=16](i + 16)
+        var c2 = ptr.unsafe_load[width=16](i + 32)
+        var c3 = ptr.unsafe_load[width=16](i + 48)
+        if ((c0 | c1 | c2 | c3) & _U8x16(0x80)).reduce_or() == 0:
+            err |= prev_incomplete
+            prev_incomplete = _U8x16(0)
+            prev = c3
+        else:
+            _utf8_step16(c0, prev, prev_incomplete, err)
+            _utf8_step16(c1, prev, prev_incomplete, err)
+            _utf8_step16(c2, prev, prev_incomplete, err)
+            _utf8_step16(c3, prev, prev_incomplete, err)
+        i += 64
+
+    while i + 16 <= n:
+        var cur = ptr.unsafe_load[width=16](i)
+        _utf8_step16(cur, prev, prev_incomplete, err)
+        i += 16
+
+    if i < n:
+        var tail = Array[Byte, 16](fill=0)
+        unsafe_memcpy(
+            dest=tail.unsafe_ptr(), src=ptr.unsafe_offset(i), count=n - i
+        )
+        var cur = tail.unsafe_ptr().unsafe_load[width=16](0)
+        _utf8_check_chunk16(cur, prev, err)
+    else:
+        err |= prev_incomplete
+
+    return err.reduce_or() == 0
+
+
+def _is_valid_utf8_scalar(ptr: ImmPointer[Byte, _], n: Int) -> Bool:
+    """Scalar / ASCII-fast RFC 3629 UTF-8 validator (comptime-safe)."""
+    var i = 0
     while i < n:
+        while i + _SIMD_W <= n:
+            var v = ptr.unsafe_load[width=_SIMD_W](i)
+            if not any(v.ge(Byte(0x80))):
+                i += _SIMD_W
+                continue
+            break
+
+        if i >= n:
+            break
+
         var b0 = ptr[unsafe_offset=i]
         if b0 < 0x80:
             i += 1
-            if i + 16 <= n:
-                var v = ptr.unsafe_load[width=16](i)
-                if not any((v & 0x80).ne(0)):
-                    return True
-            continue
-        if b0 < 0xC2:
-            return False
-        if b0 < 0xE0:
+        elif b0 >= 0xC2 and b0 <= 0xDF:
             if i + 1 >= n:
                 return False
             var b1 = ptr[unsafe_offset=i + 1]
             if (b1 & 0xC0) != 0x80:
                 return False
             i += 2
-        elif b0 < 0xF0:
+        elif b0 >= 0xE0 and b0 <= 0xEF:
             if i + 2 >= n:
                 return False
             var b1 = ptr[unsafe_offset=i + 1]
@@ -111,7 +345,7 @@ def _validate_utf8_non_ascii(
             if b0 == 0xED and b1 >= 0xA0:
                 return False
             i += 3
-        elif b0 < 0xF5:
+        elif b0 >= 0xF0 and b0 <= 0xF4:
             if i + 3 >= n:
                 return False
             var b1 = ptr[unsafe_offset=i + 1]
@@ -130,48 +364,20 @@ def _validate_utf8_non_ascii(
             i += 4
         else:
             return False
+
     return True
 
 
 @always_inline
 def is_valid_utf8_fast(data: Span[Byte, _]) -> Bool:
-    """Fast SIMD ASCII-first UTF-8 validation with fast inline multi-byte decoding.
+    """Validate RFC 3629 UTF-8 using Keiser-Lemire SIMD LUTs (scalar at comptime).
     """
     var ptr = data.unsafe_ptr()
     var n = len(data)
-    var i = 0
-    comptime W = 16
-    while i + 64 <= n:
-        var v0 = ptr.unsafe_load[width=W](i)
-        var v1 = ptr.unsafe_load[width=W](i + 16)
-        var v2 = ptr.unsafe_load[width=W](i + 32)
-        var v3 = ptr.unsafe_load[width=W](i + 48)
-        var hi = ((v0 | v1) | (v2 | v3)) & 0x80
-        if any(hi.ne(0)):
-            var chunk_end = min(n, i + 512)
-            var cont = 0
-            while (
-                chunk_end < n and (ptr[unsafe_offset=chunk_end] & 0xC0) == 0x80
-            ):
-                if cont >= 3:
-                    return False
-                chunk_end += 1
-                cont += 1
-            if not _validate_utf8_non_ascii(ptr, i, chunk_end):
-                return False
-            i = chunk_end
-            continue
-        i += 64
-    while i + W <= n:
-        var v = ptr.unsafe_load[width=W](i)
-        if any((v & 0x80).ne(0)):
-            return _validate_utf8_non_ascii(ptr, i, n)
-        i += W
-    while i < n:
-        if ptr[unsafe_offset=i] >= 0x80:
-            return _validate_utf8_non_ascii(ptr, i, n)
-        i += 1
-    return True
+    comptime if _HAS_BYTE_SHUFFLE:
+        if not __is_run_in_comptime_interpreter:
+            return _is_valid_utf8_simd16(ptr, n)
+    return _is_valid_utf8_scalar(ptr, n)
 
 
 @always_inline
@@ -201,11 +407,11 @@ def skip_to_newline(data: Span[Byte, _], mut idx: Int):
     comptime W = 16
     while idx + W <= n:
         var v = ptr.unsafe_load[width=W](idx)
-        var mask = pack_bits(v.eq(NewLine))
-        if not mask:
+        var off = _first_match_16(v.eq(NewLine))
+        if off == W:
             idx += W
             continue
-        idx += Int(count_trailing_zeros(mask))
+        idx += off
         return
     while idx < n and ptr[unsafe_offset=idx] != NewLine:
         idx += 1
@@ -221,11 +427,11 @@ def skip_comment(data: Span[Byte, _], mut idx: Int) -> Bool:
     while idx + W <= n:
         var v = ptr.unsafe_load[width=W](idx)
         var stop = v.lt(0x20) | v.eq(0x7F)
-        if not any(stop):
+        var off = _first_match_16(stop)
+        if off == W:
             idx += W
             continue
-        var mask = pack_bits(stop)
-        idx += Int(count_trailing_zeros(mask))
+        idx += off
         var b = ptr[unsafe_offset=idx]
         if b == NewLine:
             return True
@@ -291,13 +497,11 @@ def skip_whitespace_and_comments[
 
 @always_inline
 def _dec_2digits(ptr: Pointer[Byte, _], offset: Int) -> Int:
-    var b0 = ptr[unsafe_offset=offset]
-    var b1 = ptr[unsafe_offset=offset + 1]
-    if not (Byte(ord("0")) <= b0 <= Byte(ord("9"))) or not (
-        Byte(ord("0")) <= b1 <= Byte(ord("9"))
-    ):
+    var d0 = ptr[unsafe_offset=offset] - Byte(ord("0"))
+    var d1 = ptr[unsafe_offset=offset + 1] - Byte(ord("0"))
+    if d0 > 9 or d1 > 9:
         return -1
-    return Int(b0 - Byte(ord("0"))) * 10 + Int(b1 - Byte(ord("0")))
+    return Int(d0) * 10 + Int(d1)
 
 
 @always_inline
@@ -459,9 +663,8 @@ def scan_and_classify_scalar(
         if b0 == Byte(ord("t")):
             if (
                 idx + 4 <= n
-                and ptr[unsafe_offset=idx + 1] == Byte(ord("r"))
-                and ptr[unsafe_offset=idx + 2] == Byte(ord("u"))
-                and ptr[unsafe_offset=idx + 3] == Byte(ord("e"))
+                and bitcast[DType.uint32, 1](ptr.unsafe_load[width=4](idx))
+                == UInt32(0x65757274)
                 and _is_scalar_delim(ptr, sp_ptr, n, idx + 4)
             ):
                 idx += 4
@@ -469,9 +672,8 @@ def scan_and_classify_scalar(
         elif b0 == Byte(ord("f")):
             if (
                 idx + 5 <= n
-                and ptr[unsafe_offset=idx + 1] == Byte(ord("a"))
-                and ptr[unsafe_offset=idx + 2] == Byte(ord("l"))
-                and ptr[unsafe_offset=idx + 3] == Byte(ord("s"))
+                and bitcast[DType.uint32, 1](ptr.unsafe_load[width=4](idx))
+                == UInt32(0x736C6166)
                 and ptr[unsafe_offset=idx + 4] == Byte(ord("e"))
                 and _is_scalar_delim(ptr, sp_ptr, n, idx + 5)
             ):
@@ -483,14 +685,10 @@ def scan_and_classify_scalar(
             dig_start += 1
         if dig_start < n:
             var d0 = ptr[unsafe_offset=dig_start]
-            if Byte(ord("0")) <= d0 <= Byte(ord("9")):
+            if (d0 - Byte(ord("0"))) <= 9:
                 var p = dig_start + 1
-                while p < n:
-                    var c = ptr[unsafe_offset=p]
-                    if Byte(ord("0")) <= c <= Byte(ord("9")):
-                        p += 1
-                    else:
-                        break
+                while p < n and (ptr[unsafe_offset=p] - Byte(ord("0"))) <= 9:
+                    p += 1
                 var int_digits = p - dig_start
                 var no_leading_zero = (int_digits == 1) or (
                     d0 != Byte(ord("0"))
@@ -529,20 +727,15 @@ def scan_and_classify_scalar(
                     while (
                         up + 1 < n
                         and ptr[unsafe_offset=up] == Byte(ord("_"))
-                        and (
-                            Byte(ord("0"))
-                            <= ptr[unsafe_offset=up + 1]
-                            <= Byte(ord("9"))
-                        )
+                        and (ptr[unsafe_offset=up + 1] - Byte(ord("0"))) <= 9
                     ):
                         up += 1
                         var seg_s = up
-                        while up < n:
-                            var uc = ptr[unsafe_offset=up]
-                            if Byte(ord("0")) <= uc <= Byte(ord("9")):
-                                up += 1
-                            else:
-                                break
+                        while (
+                            up < n
+                            and (ptr[unsafe_offset=up] - Byte(ord("0"))) <= 9
+                        ):
+                            up += 1
                         total_digits += up - seg_s
                     if up > p and _is_scalar_delim(ptr, sp_ptr, n, up):
                         idx = up
@@ -550,12 +743,10 @@ def scan_and_classify_scalar(
                         return (up - start, NodeKind.Integer, pv)
                 if next_b == Byte(ord(".")) and no_leading_zero:
                     var fp = p + 1
-                    while fp < n:
-                        var fc = ptr[unsafe_offset=fp]
-                        if Byte(ord("0")) <= fc <= Byte(ord("9")):
-                            fp += 1
-                        else:
-                            break
+                    while (
+                        fp < n and (ptr[unsafe_offset=fp] - Byte(ord("0"))) <= 9
+                    ):
+                        fp += 1
                     if fp > p + 1:
                         if _is_scalar_delim(ptr, sp_ptr, n, fp):
                             idx = fp
@@ -658,19 +849,14 @@ def classify_scalar(data: Span[Byte, _], start: Int, end: Int) -> NodeKind:
 
     var first = ptr[unsafe_offset=0]
     if first == Byte(ord("t")) and n == 4:
-        if (
-            ptr[unsafe_offset=1] == Byte(ord("r"))
-            and ptr[unsafe_offset=2] == Byte(ord("u"))
-            and ptr[unsafe_offset=3] == Byte(ord("e"))
+        if bitcast[DType.uint32, 1](ptr.unsafe_load[width=4](0)) == UInt32(
+            0x65757274
         ):
             return NodeKind.Boolean
     elif first == Byte(ord("f")) and n == 5:
-        if (
-            ptr[unsafe_offset=1] == Byte(ord("a"))
-            and ptr[unsafe_offset=2] == Byte(ord("l"))
-            and ptr[unsafe_offset=3] == Byte(ord("s"))
-            and ptr[unsafe_offset=4] == Byte(ord("e"))
-        ):
+        if bitcast[DType.uint32, 1](ptr.unsafe_load[width=4](0)) == UInt32(
+            0x736C6166
+        ) and ptr[unsafe_offset=4] == Byte(ord("e")):
             return NodeKind.Boolean
     elif (first == Byte(ord("n")) and n == 3) or (
         (first == Byte(ord("+")) or first == Byte(ord("-")))

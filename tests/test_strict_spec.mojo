@@ -296,6 +296,55 @@ def test_utf8_chunk_boundaries_and_invalid_sequences() raises:
     ]
     assert_strict_rejects(StringSpan(unsafe_from_utf8=Span(utf8_surr)))
 
+    # Invalid UTF-8 following >= 16 ASCII bytes after an earlier valid multi-byte char
+    var mixed_bad_prefix = "# café 0123456789abcdef0123456789abcdef "
+    var mixed_bad = List[Byte](capacity=mixed_bad_prefix.byte_length() + 128)
+    for b in mixed_bad_prefix.as_bytes():
+        mixed_bad.append(b)
+    mixed_bad.append(Byte(0xFF))
+    mixed_bad.append(Byte(ord("\n")))
+    for _ in range(80):
+        mixed_bad.append(Byte(ord(" ")))
+    assert_strict_rejects(StringSpan(unsafe_from_utf8=Span(mixed_bad)))
+
+
+def test_eisel_lemire_float_edge_cases() raises:
+    var src = """
+pi17 = 3.14159265358979323
+subnormal = 5e-324
+min_normal = 2.2250738585072014e-308
+max_finite = 1.7976931348623157e308
+overflow_pos = 1e309
+overflow_neg = -1e309
+underflow_pos = 1e-400
+underflow_neg = -1e-400
+underscored_exp = 1_234.567_890_123e-1_0
+exact_pow10 = 1e23
+neg_zero_exp = -0.0e100
+long_sig = 1.0000000000000002220446049250313080847263336181640625
+"""
+    var strict_doc = parse_toml[Mode.Strict](src)
+    var eager_doc = parse_toml[Mode.Eager](src)
+    assert_equal(strict_doc["pi17"][Kind.Float], 3.141592653589793)
+    assert_equal(eager_doc["pi17"][Kind.Float], 3.141592653589793)
+    assert_equal(strict_doc["subnormal"][Kind.Float], 5e-324)
+    assert_equal(eager_doc["subnormal"][Kind.Float], 5e-324)
+    assert_equal(strict_doc["min_normal"][Kind.Float], 2.2250738585072014e-308)
+    assert_equal(strict_doc["max_finite"][Kind.Float], 1.7976931348623157e308)
+    assert_true(isinf(strict_doc["overflow_pos"][Kind.Float]))
+    assert_true(strict_doc["overflow_pos"][Kind.Float] > 0.0)
+    assert_true(isinf(strict_doc["overflow_neg"][Kind.Float]))
+    assert_true(strict_doc["overflow_neg"][Kind.Float] < 0.0)
+    assert_equal(strict_doc["underflow_pos"][Kind.Float], 0.0)
+    assert_equal(strict_doc["underflow_neg"][Kind.Float], 0.0)
+    assert_equal(strict_doc["underscored_exp"][Kind.Float], 1234.567890123e-10)
+    assert_equal(strict_doc["exact_pow10"][Kind.Float], 1e23)
+    assert_equal(strict_doc["neg_zero_exp"][Kind.Float], 0.0)
+    assert_equal(
+        strict_doc["long_sig"][Kind.Float],
+        1.0000000000000002220446049250313080847263336181640625,
+    )
+
 
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

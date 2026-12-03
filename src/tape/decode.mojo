@@ -1,8 +1,8 @@
 """TOML 1.1 scalar and string validators and decoders."""
 
-from std.bit import count_trailing_zeros
+from std.builtin.globals import global_constant
 from std.collections import Array, Span
-from std.memory import Pointer, bitcast, pack_bits, unsafe_memcpy
+from std.memory import Pointer, bitcast, unsafe_memcpy
 from std.utils.numerics import inf, nan
 from ..result import Result, ScalarResult
 from ..types.tempo import (
@@ -19,6 +19,13 @@ from ..types.tempo import (
     validate_datetime,
     validate_time,
 )
+from .fast_float import (
+    _parse_4_digits,
+    _parse_8_digits,
+    compute_float64,
+)
+from .fast_float_tables import POWER_OF_TEN_F64
+from .lexer import _first_match_16
 from .node import NodeFlags, NodeKind
 
 # 256-entry hex digit lookup table (values 0..15 for hex digits, 16 for non-hex; all < 0x80).
@@ -66,11 +73,7 @@ comptime _ESC_SIMPLE_TABLE: StaticString = (
 @always_inline
 def _pow10(e: Int) -> Float64:
     """Compute exact `10.0 ** e` in IEEE-754 `Float64` for `0 <= e <= 22`."""
-    comptime LO = SIMD[DType.float64, 8](1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7)
-    if e < 8:
-        return LO[e]
-    var hi: Float64 = 1e8 if e < 16 else 1e16
-    return LO[e & 7] * hi
+    return global_constant[POWER_OF_TEN_F64]()[e]
 
 
 @always_inline
@@ -302,21 +305,14 @@ def validate_bool(bytes: Span[Byte, _]) -> Bool:
     var n = len(bytes)
     if n == 4:
         var ptr = bytes.unsafe_ptr()
-        return (
-            ptr[unsafe_offset=0] == Byte(ord("t"))
-            and ptr[unsafe_offset=1] == Byte(ord("r"))
-            and ptr[unsafe_offset=2] == Byte(ord("u"))
-            and ptr[unsafe_offset=3] == Byte(ord("e"))
+        return bitcast[DType.uint32, 1](ptr.unsafe_load[width=4](0)) == UInt32(
+            0x65757274
         )
     elif n == 5:
         var ptr = bytes.unsafe_ptr()
-        return (
-            ptr[unsafe_offset=0] == Byte(ord("f"))
-            and ptr[unsafe_offset=1] == Byte(ord("a"))
-            and ptr[unsafe_offset=2] == Byte(ord("l"))
-            and ptr[unsafe_offset=3] == Byte(ord("s"))
-            and ptr[unsafe_offset=4] == Byte(ord("e"))
-        )
+        return bitcast[DType.uint32, 1](ptr.unsafe_load[width=4](0)) == UInt32(
+            0x736C6166
+        ) and ptr[unsafe_offset=4] == Byte(ord("e"))
     return False
 
 
@@ -365,22 +361,16 @@ def decode_bool(bytes: Span[Byte, _]) -> ScalarResult[Bool]:
 
 @always_inline
 def _parse_4d_swar(ptr: ImmPointer[Byte, _], offset: Int) -> UInt64:
-    var v = (
-        bitcast[DType.uint32, 1](ptr.unsafe_load[width=4](offset)) - 0x30303030
+    return _parse_4_digits(
+        bitcast[DType.uint32, 1](ptr.unsafe_load[width=4](offset))
     )
-    v = ((v & 0x00FF00FF) * 10) + ((v >> 8) & 0x00FF00FF)
-    return UInt64(((v & 0x0000FFFF) * 100) + (v >> 16))
 
 
 @always_inline
 def _parse_8d_swar(ptr: ImmPointer[Byte, _], offset: Int) -> UInt64:
-    var v = (
+    return _parse_8_digits(
         bitcast[DType.uint64, 1](ptr.unsafe_load[width=8](offset))
-        - 0x3030303030303030
     )
-    v = ((v & 0x00FF00FF00FF00FF) * 10) + ((v >> 8) & 0x00FF00FF00FF00FF)
-    v = ((v & 0x0000FFFF0000FFFF) * 100) + ((v >> 16) & 0x0000FFFF0000FFFF)
-    return ((v & 0xFFFFFFFF) * 10000) + (v >> 32)
 
 
 @always_inline
@@ -603,13 +593,13 @@ def _atof_fallback(bytes: Span[Byte, _], has_underscore: Bool) -> Float64:
 
 @always_inline
 def decode_float_unchecked(bytes: Span[Byte, _], flags: UInt8 = 0) -> Float64:
-    """Fast IEEE-754 exact float decode for scalars already validated at parse time.
+    """Fast IEEE-754 exact float decode (Clinger + Eisel-Lemire + Mushtak-Lemire) for pre-validated scalars.
     """
     var n = len(bytes)
     var ptr = bytes.unsafe_ptr()
     var first = ptr[unsafe_offset=0]
 
-    # Clinger's fast path for canonical [+-]?[0-9]+\.[0-9]+ up to 15 significant digits
+    # Clinger + SWAR fast path for canonical [+-]?[0-9]+\.[0-9]+
     if (flags & NodeFlags.CANONICAL) != 0:
         var is_neg = first == Byte(ord("-"))
         var start = Int(is_neg or first == Byte(ord("+")))
@@ -647,20 +637,29 @@ def decode_float_unchecked(bytes: Span[Byte, _], flags: UInt8 = 0) -> Float64:
     var start = Int(is_neg or first == Byte(ord("+")))
     var acc: UInt64 = 0
     var sig_digits = 0
-    var frac_digits = 0
+    var extra_int_digits: Int64 = 0
+    var frac_digits: Int64 = 0
     var seen_dot = False
+    var truncated = False
     var exp_pos = -1
     var has_underscore = False
 
     for i in range(start, n):
         var b = ptr[unsafe_offset=i]
-        if Byte(ord("0")) <= b <= Byte(ord("9")):
-            var d = UInt64(b - Byte(ord("0")))
+        var d = b - Byte(ord("0"))
+        if d <= 9:
             if acc != 0 or d != 0:
-                sig_digits += 1
-                if sig_digits <= 15:
-                    acc = acc * 10 + d
-            if seen_dot:
+                if sig_digits < 19:
+                    acc = acc * 10 + UInt64(d)
+                    sig_digits += 1
+                    if seen_dot:
+                        frac_digits += 1
+                else:
+                    if d != 0:
+                        truncated = True
+                    if not seen_dot:
+                        extra_int_digits += 1
+            elif seen_dot:
                 frac_digits += 1
         elif b == Byte(ord(".")):
             seen_dot = True
@@ -670,9 +669,9 @@ def decode_float_unchecked(bytes: Span[Byte, _], flags: UInt8 = 0) -> Float64:
         elif b == Byte(ord("_")):
             has_underscore = True
 
-    if sig_digits <= 15:
-        var exp_val = 0
-        var exp_ok = True
+    if not truncated:
+        var exp_val: Int64 = 0
+        var exp_overflow = False
         if exp_pos >= 0:
             var ep = exp_pos + 1
             var exp_neg = False
@@ -682,27 +681,22 @@ def decode_float_unchecked(bytes: Span[Byte, _], flags: UInt8 = 0) -> Float64:
                     ep += 1
                 elif ptr[unsafe_offset=ep] == Byte(ord("+")):
                     ep += 1
-            for i in range(ep, n):
-                var eb = ptr[unsafe_offset=i]
+            for j in range(ep, n):
+                var eb = ptr[unsafe_offset=j]
                 if eb == Byte(ord("_")):
                     has_underscore = True
                     continue
-                exp_val = exp_val * 10 + Int(eb - Byte(ord("0")))
-                if exp_val > 100:
-                    exp_ok = False
-                    break
+                if exp_val < 100_000_000:
+                    exp_val = exp_val * 10 + Int64(eb - Byte(ord("0")))
+                else:
+                    exp_overflow = True
             if exp_neg:
                 exp_val = -exp_val
-        if exp_ok:
-            var eff_exp = exp_val - frac_digits
-            if acc == 0:
-                return -0.0 if is_neg else 0.0
-            if 0 <= eff_exp <= 22:
-                var val = Float64(acc) * _pow10(eff_exp)
-                return -val if is_neg else val
-            elif -22 <= eff_exp < 0:
-                var val = Float64(acc) / _pow10(-eff_exp)
-                return -val if is_neg else val
+        if not exp_overflow:
+            var eff_exp = exp_val - frac_digits + extra_int_digits
+            var val, ok = compute_float64(eff_exp, acc, is_neg)
+            if ok:
+                return val
 
     return _atof_fallback(bytes, has_underscore)
 
@@ -741,25 +735,28 @@ def _decode_string_to_buf_impl[
     comptime W_SIMD = 16
 
     while i < n:
-        var chunk_start = i
+        # Speculative 16-byte SIMD copy-while-scanning: since every escape
+        # contracts or preserves length (out_pos <= i), dst always has >= 16
+        # bytes of capacity whenever i + 16 <= n.
         while i + W_SIMD <= n:
             var v = ptr.unsafe_load[width=W_SIMD](i)
-            var mask = pack_bits(v.eq(Byte(ord("\\"))))
-            if not mask:
+            dst.unsafe_store[width=W_SIMD](out_pos, v)
+            var off = _first_match_16(v.eq(Byte(ord("\\"))))
+            if off == W_SIMD:
                 i += W_SIMD
+                out_pos += W_SIMD
                 continue
-            i += Int(count_trailing_zeros(mask))
+            i += off
+            out_pos += off
             break
-        while i < n and ptr[unsafe_offset=i] != Byte(ord("\\")):
-            i += 1
-        var copy_len = i - chunk_start
-        if copy_len > 0:
-            unsafe_memcpy(
-                dest=dst.unsafe_offset(out_pos),
-                src=ptr.unsafe_offset(chunk_start),
-                count=copy_len,
-            )
-            out_pos += copy_len
+        if i + W_SIMD > n:
+            while i < n:
+                var b = ptr[unsafe_offset=i]
+                if b == Byte(ord("\\")):
+                    break
+                dst[unsafe_offset=out_pos] = b
+                out_pos += 1
+                i += 1
         if i >= n:
             break
 
