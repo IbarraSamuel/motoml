@@ -77,7 +77,7 @@ struct NativeGpuParser(Movable, Writable):
     @staticmethod
     def has_unified_memory(py_self: PythonObject) raises -> PythonObject:
         var self_ptr = py_self.downcast_value_ptr[Self]()
-        __guard case .Some(ref p) = self_ptr[].parser else:
+        guard case .some(ref p) = self_ptr[].parser else:
             return PythonObject(False)
         return PythonObject(p.has_unified_memory)
 
@@ -92,7 +92,7 @@ struct NativeGpuParser(Movable, Writable):
         var py = Python()
         with GILReleased(py):
             try:
-                __guard case .Some(ref p) = self_ptr[].parser else:
+                guard case .some(ref p) = self_ptr[].parser else:
                     raise Error("GPU parser not initialized")
                 if strict:
                     p.warmup[True]()
@@ -128,7 +128,7 @@ struct NativeGpuParser(Movable, Writable):
         var py = Python()
         with GILReleased(py):
             try:
-                __guard case .Some(ref p) = self_ptr[].parser else:
+                guard case .some(ref p) = self_ptr[].parser else:
                     raise Error("GPU parser not initialized")
                 doc_opt = Optional(
                     p.parse[Mode.Eager](
@@ -143,7 +143,9 @@ struct NativeGpuParser(Movable, Writable):
         _ = inp^
         if failed:
             return _raise_decode_error(err_msg)
-        return PythonObject(alloc=NativeDocument(doc_opt.take()))
+        guard case .some(var doc) = doc_opt^ else:
+            return _raise_decode_error("Internal error: missing parsed document")
+        return PythonObject(alloc=NativeDocument(doc^))
 
     @staticmethod
     def parse_file(
@@ -164,7 +166,7 @@ struct NativeGpuParser(Movable, Writable):
         var py = Python()
         with GILReleased(py):
             try:
-                __guard case .Some(ref p) = self_ptr[].parser else:
+                guard case .some(ref p) = self_ptr[].parser else:
                     raise Error("GPU parser not initialized")
                 var mf = MappedFile(path)
                 var raw = StringSpan(unsafe_from_utf8=mf.bytes())
@@ -183,7 +185,9 @@ struct NativeGpuParser(Movable, Writable):
             if is_os_err:
                 return _raise_os_error(err_msg)
             return _raise_decode_error(err_msg)
-        return PythonObject(alloc=NativeDocument(doc_opt.take()))
+        guard case .some(var doc) = doc_opt^ else:
+            return _raise_decode_error("Internal error: missing parsed document")
+        return PythonObject(alloc=NativeDocument(doc^))
 
     @staticmethod
     def loads(
@@ -206,7 +210,7 @@ struct NativeGpuParser(Movable, Writable):
         var py = Python()
         with GILReleased(py):
             try:
-                __guard case .Some(ref p) = self_ptr[].parser else:
+                guard case .some(ref p) = self_ptr[].parser else:
                     raise Error("GPU parser not initialized")
                 doc_opt = Optional(
                     p.parse[Mode.Eager](sspan, force_gpu=force_gpu)
@@ -217,7 +221,8 @@ struct NativeGpuParser(Movable, Writable):
         _ = inp^
         if failed:
             return _raise_decode_error(err_msg)
-        var doc = doc_opt.take()
+        guard case .some(var doc) = doc_opt^ else:
+            return _raise_decode_error("Internal error: missing parsed document")
         return _eager_doc_to_py(doc, 0)
 
     @staticmethod
@@ -239,7 +244,7 @@ struct NativeGpuParser(Movable, Writable):
         var py = Python()
         with GILReleased(py):
             try:
-                __guard case .Some(ref p) = self_ptr[].parser else:
+                guard case .some(ref p) = self_ptr[].parser else:
                     raise Error("GPU parser not initialized")
                 var mf = MappedFile(path)
                 var raw = StringSpan(unsafe_from_utf8=mf.bytes())
@@ -258,7 +263,8 @@ struct NativeGpuParser(Movable, Writable):
             if is_os_err:
                 return _raise_os_error(err_msg)
             return _raise_decode_error(err_msg)
-        var doc = doc_opt.take()
+        guard case .some(var doc) = doc_opt^ else:
+            return _raise_decode_error("Internal error: missing parsed document")
         return _eager_doc_to_py(doc, 0)
 
     @staticmethod
@@ -294,7 +300,7 @@ struct NativeGpuParser(Movable, Writable):
         var py = Python()
         with GILReleased(py):
             try:
-                __guard case .Some(ref p) = self_ptr[].parser else:
+                guard case .some(ref p) = self_ptr[].parser else:
                     raise Error("GPU parser not initialized")
                 parsed = p.parse_batch_eager(
                     Span(mojo_docs), force_gpu=force_gpu
@@ -343,7 +349,7 @@ struct NativeGpuParser(Movable, Writable):
         var py = Python()
         with GILReleased(py):
             try:
-                __guard case .Some(ref p) = self_ptr[].parser else:
+                guard case .some(ref p) = self_ptr[].parser else:
                     raise Error("GPU parser not initialized")
                 json_out = toml_to_tagged_json_gpu[Mode.Strict](
                     p, sspan, force_gpu=force_gpu

@@ -276,7 +276,7 @@ struct _InputBytes(Movable):
                 .unsafe_origin_cast[ImmUntrackedOrigin](),
                 length=len(self.owned),
             )
-        if case .Some(p) = self.ptr:
+        if case .some(p) = self.ptr:
             return Span[Byte, ImmUntrackedOrigin](
                 unsafe_ptr=p, length=self.length
             )
@@ -296,7 +296,7 @@ def _extract_input_bytes(
 
     if cache[].is_instance(obj._obj_ptr, cache[].str_type._obj_ptr) > 0:
         var opt_span = cpython.PyUnicode_AsUTF8AndSize(obj._obj_ptr)
-        if case .Some(span) = opt_span:
+        if case .some(span) = opt_span:
             var bytes = span.as_bytes()
             out.ptr = bytes.unsafe_ptr().unsafe_origin_cast[
                 ImmUntrackedOrigin
@@ -311,7 +311,7 @@ def _extract_input_bytes(
         if sz < 0:
             return out^
         var opt_ptr = cache[].bytes_as_string(obj._obj_ptr)
-        if case .Some(p) = opt_ptr:
+        if case .some(p) = opt_ptr:
             out.ptr = p
             out.length = sz
             out.ok = True
@@ -327,7 +327,7 @@ def _extract_input_bytes(
             return out^
         if sz > 0:
             var opt_ptr = cache[].bytearray_as_string(obj._obj_ptr)
-            if case .Some(p) = opt_ptr:
+            if case .some(p) = opt_ptr:
                 out.owned.reserve(sz)
                 out.owned.resize(unsafe_uninit_length=sz)
                 unsafe_memcpy(dest=out.owned.unsafe_ptr(), src=p, count=sz)
@@ -421,10 +421,8 @@ def _datetime_to_py(
 def _key_to_py[
     mode: Mode
 ](ref node: Node, doc_ptr: ImmPointer[Byte, _],) raises -> PythonObject:
-    var key_span = Span[Byte, ImmUntrackedOrigin](
-        unsafe_ptr=doc_ptr.unsafe_offset(
-            Int(node.key_start)
-        ).unsafe_origin_cast[ImmUntrackedOrigin](),
+    var key_span = Span(
+        unsafe_ptr=doc_ptr.unsafe_offset(Int(node.key_start)),
         length=Int(node.key_len),
     )
     comptime if mode == Mode.Eager:
@@ -436,10 +434,7 @@ def _key_to_py[
             var decoded = decode_string_unchecked(key_span, node.key_flags)
             return _py_str_from_span(decoded.as_bytes())
         else:
-            var res = decode_string(key_span, node.key_flags)
-            if case .Err(_) = res:
-                raise Error(res^.unsafe_take_error())
-            var decoded = res^.unsafe_take_value()
+            var decoded = decode_string(key_span, node.key_flags).take()
             return _py_str_from_span(decoded.as_bytes())
 
 
@@ -503,10 +498,8 @@ def _node_to_py[
             return l_obj^
 
         case .String:
-            var raw = Span[Byte, ImmUntrackedOrigin](
-                unsafe_ptr=doc_ptr.unsafe_offset(
-                    Int(node.start)
-                ).unsafe_origin_cast[ImmUntrackedOrigin](),
+            var raw = Span(
+                unsafe_ptr=doc_ptr.unsafe_offset(Int(node.start)),
                 length=Int(node.len),
             )
             comptime if mode == Mode.Eager:
@@ -520,10 +513,7 @@ def _node_to_py[
                     var s = decode_string_unchecked(raw, node.flags)
                     return _py_str_from_span(s.as_bytes())
                 else:
-                    var res = decode_string(raw, node.flags)
-                    if case .Err(_) = res:
-                        raise Error(res^.unsafe_take_error())
-                    var s = res^.unsafe_take_value()
+                    var s = decode_string(raw, node.flags).take()
                     return _py_str_from_span(s.as_bytes())
 
         case .Integer:
@@ -532,10 +522,8 @@ def _node_to_py[
                 var u = (UInt64(node.len) << 32) | UInt64(node.start)
                 iv = Int(bitcast[DType.int64, 1](u))
             else:
-                var raw = Span[Byte, ImmUntrackedOrigin](
-                    unsafe_ptr=doc_ptr.unsafe_offset(
-                        Int(node.start)
-                    ).unsafe_origin_cast[ImmUntrackedOrigin](),
+                var raw = Span(
+                    unsafe_ptr=doc_ptr.unsafe_offset(Int(node.start)),
                     length=Int(node.len),
                 )
                 comptime if mode == Mode.Strict:
@@ -552,10 +540,8 @@ def _node_to_py[
 
         case .Float | .NaN | .Inf:
             comptime if has_parse_float and mode != Mode.Eager:
-                var raw = Span[Byte, ImmUntrackedOrigin](
-                    unsafe_ptr=doc_ptr.unsafe_offset(
-                        Int(node.start)
-                    ).unsafe_origin_cast[ImmUntrackedOrigin](),
+                var raw = Span(
+                    unsafe_ptr=doc_ptr.unsafe_offset(Int(node.start)),
                     length=Int(node.len),
                 )
                 comptime if mode == Mode.Trusted:
@@ -577,10 +563,8 @@ def _node_to_py[
                     var u = (UInt64(node.len) << 32) | UInt64(node.start)
                     fv = bitcast[DType.float64, 1](u)
                 else:
-                    var raw = Span[Byte, ImmUntrackedOrigin](
-                        unsafe_ptr=doc_ptr.unsafe_offset(
-                            Int(node.start)
-                        ).unsafe_origin_cast[ImmUntrackedOrigin](),
+                    var raw = Span(
+                        unsafe_ptr=doc_ptr.unsafe_offset(Int(node.start)),
                         length=Int(node.len),
                     )
                     comptime if mode == Mode.Strict:
@@ -600,10 +584,8 @@ def _node_to_py[
             comptime if mode == Mode.Eager:
                 bv = node.start != 0
             else:
-                var raw = Span[Byte, ImmUntrackedOrigin](
-                    unsafe_ptr=doc_ptr.unsafe_offset(
-                        Int(node.start)
-                    ).unsafe_origin_cast[ImmUntrackedOrigin](),
+                var raw = Span(
+                    unsafe_ptr=doc_ptr.unsafe_offset(Int(node.start)),
                     length=Int(node.len),
                 )
                 comptime if mode == Mode.Strict:
@@ -627,10 +609,8 @@ def _node_to_py[
                     day=Int(node.start & 0xFF),
                 )
             else:
-                var raw = Span[Byte, ImmUntrackedOrigin](
-                    unsafe_ptr=doc_ptr.unsafe_offset(
-                        Int(node.start)
-                    ).unsafe_origin_cast[ImmUntrackedOrigin](),
+                var raw = Span(
+                    unsafe_ptr=doc_ptr.unsafe_offset(Int(node.start)),
                     length=Int(node.len),
                 )
                 comptime if mode == Mode.Strict:
@@ -647,10 +627,8 @@ def _node_to_py[
             comptime if mode == Mode.Eager:
                 t = store_ptr[].temporals[Int(node.start)].time
             else:
-                var raw = Span[Byte, ImmUntrackedOrigin](
-                    unsafe_ptr=doc_ptr.unsafe_offset(
-                        Int(node.start)
-                    ).unsafe_origin_cast[ImmUntrackedOrigin](),
+                var raw = Span(
+                    unsafe_ptr=doc_ptr.unsafe_offset(Int(node.start)),
                     length=Int(node.len),
                 )
                 comptime if mode == Mode.Strict:
@@ -667,10 +645,8 @@ def _node_to_py[
             comptime if mode == Mode.Eager:
                 dt = store_ptr[].temporals[Int(node.start)]
             else:
-                var raw = Span[Byte, ImmUntrackedOrigin](
-                    unsafe_ptr=doc_ptr.unsafe_offset(
-                        Int(node.start)
-                    ).unsafe_origin_cast[ImmUntrackedOrigin](),
+                var raw = Span(
+                    unsafe_ptr=doc_ptr.unsafe_offset(Int(node.start)),
                     length=Int(node.len),
                 )
                 comptime if mode == Mode.Strict:
@@ -782,10 +758,11 @@ struct NativeDocument(Movable, Writable):
         ref node = self_ptr[].doc.nodes[idx]
         if node.kind != NodeKind.Table:
             return _raise_type_error("TOML value is not a table")
-        var opt_span = cpython.PyUnicode_AsUTF8AndSize(key_obj._obj_ptr)
-        if not opt_span:
+        guard case .some(span) = cpython.PyUnicode_AsUTF8AndSize(
+            key_obj._obj_ptr
+        ) else:
             return PythonObject(from_owned=PyObjectPtr())
-        var key_bytes = opt_span.value().as_bytes()
+        var key_bytes = span.as_bytes()
         var arena_ptr = (
             self_ptr[].doc.store.arena.unsafe_ptr().unsafe_mut_cast[False]()
         )
@@ -900,11 +877,8 @@ struct NativeDocument(Movable, Writable):
         with GILReleased(py):
             try:
                 var r = self_ptr[].doc.root()
-                var view = Toml[origin_of(self_ptr[].doc), Mode.Eager](
-                    r.doc_ptr.unsafe_origin_cast[origin_of(self_ptr[].doc)](),
-                    r.nodes_ptr.unsafe_origin_cast[origin_of(self_ptr[].doc)](),
-                    r.store_ptr.unsafe_origin_cast[origin_of(self_ptr[].doc)](),
-                    UInt32(idx),
+                var view = Toml[mode=Mode.Eager](
+                    r.doc_ptr, r.nodes_ptr, r.store_ptr, UInt32(idx)
                 )
                 view.to_json(json_out)
             except e:
@@ -945,7 +919,7 @@ def _loads_impl[
     if failed:
         return _raise_decode_error(err_msg)
 
-    __guard case .Some(ref store) = store_opt else:
+    guard case .some(ref store) = store_opt else:
         return _raise_decode_error("Internal error: missing tape store")
 
     var cache = _get_cache()
@@ -1044,9 +1018,9 @@ def py_load_file(
             return _raise_os_error(err_msg)
         return _raise_decode_error(err_msg)
 
-    __guard case .Some(ref mf) = mapped_opt else:
+    guard case .some(ref mf) = mapped_opt else:
         return _raise_os_error("Failed to map TOML file")
-    __guard case .Some(ref store) = store_opt else:
+    guard case .some(ref store) = store_opt else:
         return _raise_decode_error("Internal error: missing tape store")
 
     var raw = mf.bytes()
@@ -1103,7 +1077,9 @@ def py_parse(data_obj: PythonObject) raises -> PythonObject:
     _ = inp^
     if failed:
         return _raise_decode_error(err_msg)
-    return PythonObject(alloc=NativeDocument(doc_opt.take()))
+    guard case .some(var doc) = doc_opt^ else:
+        return _raise_decode_error("Internal error: missing parsed document")
+    return PythonObject(alloc=NativeDocument(doc^))
 
 
 def py_parse_file(path_obj: PythonObject) raises -> PythonObject:
@@ -1136,7 +1112,9 @@ def py_parse_file(path_obj: PythonObject) raises -> PythonObject:
         if is_os_err:
             return _raise_os_error(err_msg)
         return _raise_decode_error(err_msg)
-    return PythonObject(alloc=NativeDocument(doc_opt.take()))
+    guard case .some(var doc) = doc_opt^ else:
+        return _raise_decode_error("Internal error: missing parsed document")
+    return PythonObject(alloc=NativeDocument(doc^))
 
 
 def py_validate(
@@ -1263,10 +1241,11 @@ def _collect_mapping_entries(
         var v_obj = pair[1]
         if cache[].is_instance(k_obj._obj_ptr, cache[].str_type._obj_ptr) <= 0:
             raise Error("TYPE:TOML table keys must be strings")
-        var opt_span = cpython.PyUnicode_AsUTF8AndSize(k_obj._obj_ptr)
-        if not opt_span:
+        guard case .some(span) = cpython.PyUnicode_AsUTF8AndSize(
+            k_obj._obj_ptr
+        ) else:
             raise cpython.get_error()
-        keys.append(String(opt_span.value()))
+        keys.append(String(span))
         vals.append(v_obj^)
     return (keys^, vals^)
 
@@ -1313,10 +1292,9 @@ def _write_py_inline_value[
         return
 
     if cache[].is_instance(ptr, cache[].str_type._obj_ptr) > 0:
-        var opt_span = cpython.PyUnicode_AsUTF8AndSize(ptr)
-        if not opt_span:
+        guard case .some(span) = cpython.PyUnicode_AsUTF8AndSize(ptr) else:
             raise cpython.get_error()
-        _put_toml_quoted_bytes(opt_span.value().as_bytes(), bw)
+        _put_toml_quoted_bytes(span.as_bytes(), bw)
         return
 
     # datetime must be checked before date (datetime subclasses date)
