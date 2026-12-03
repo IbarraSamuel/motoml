@@ -70,7 +70,7 @@ jobs:
       - name: Validate sdist metadata
         run: uvx twine check --strict dist/*.tar.gz
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sdist
           path: dist/*.tar.gz
@@ -134,7 +134,7 @@ jobs:
             dist/*.whl pytest
           (cd /tmp && /tmp/test-venv/bin/pytest -o pythonpath= "$GITHUB_WORKSPACE/tests/python")
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wheel-macos-arm64-py${{ matrix.python-version }}
           path: dist/*.whl
@@ -220,7 +220,7 @@ jobs:
             dist/*.whl pytest
           (cd /tmp && /tmp/test-venv/bin/pytest -o pythonpath= "$GITHUB_WORKSPACE/tests/python")
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wheel-${{ matrix.target.name }}-py${{ matrix.python-version }}
           path: dist/*.whl
