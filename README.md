@@ -34,7 +34,7 @@ Fast, spec-compliant TOML 1.1 parser and view API for Mojo.
 
 ```bash
 # Clone the repository
-git clone https://github.com/mojoto/motoml.git
+git clone https://github.com/IbarraSamuel/motoml.git
 cd motoml
 
 # Precompile package
@@ -270,7 +270,7 @@ def load_owned_config(var raw_toml: String) raises -> TomlDocument[Mode.Eager]:
 def main() raises:
     # Mode.Eager: document outlives the source buffer and string_span() always succeeds
     var eager_doc = load_owned_config(String('greeting = "hello\\nworld"\n'))
-    if case .Some(span) = eager_doc["greeting"].string_span():
+    if case .some(span) = eager_doc["greeting"].string_span():
         print(span)
 
     # Mode.Trusted: skips parse-time validation for maximum throughput on trusted inputs
@@ -462,22 +462,28 @@ pixi run bench-generic
 
 ### Installation
 
-By default, the Python package only depends on **`mojo-compiler`**. Install the optional **`[max]`** (or **`[gpu]`**) extra to enable `GpuTomlParser`:
+While `motoml` tracks Mojo `1.3` nightly, installing the Python package pulls **`mojo-compiler`** from Modular's nightly wheel index. Install the optional **`[max]`** (or **`[gpu]`**) extra to enable `GpuTomlParser`:
 
 ```bash
-# CPU-only (mojo-compiler only)
-python -m pip install .
+# Install from PyPI with pip (CPU-only, mojo-compiler only)
+python -m pip install motoml --extra-index-url https://whl.modular.com/nightly/simple/ --pre
 
-# With MAX GPU acceleration (mojo-compiler + max-core)
-python -m pip install ".[max]"
+# Or install with uv
+uv pip install motoml --extra-index-url https://whl.modular.com/nightly/simple/ --index-strategy unsafe-best-match --prerelease=allow
 
-# Or with uv (local development & pytest)
+# Install from source with MAX GPU acceleration (mojo-compiler + max-core)
+python -m pip install ".[max]" --extra-index-url https://whl.modular.com/nightly/simple/ --pre
+
+# Local development & pytest with uv
 uv sync --no-install-project --group dev --group test
 uv run --no-build-isolation --reinstall-package motoml --group dev --group test pytest
 
 # With MAX GPU support in uv
 uv sync --no-install-project --extra max --group dev --group test
 uv run --no-build-isolation --reinstall-package motoml --extra max --group dev --group test pytest
+
+# Build sdist and portable platform-tagged wheel locally
+uv build --no-build-isolation
 ```
 
 ### Python Quickstart

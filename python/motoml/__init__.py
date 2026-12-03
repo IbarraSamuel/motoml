@@ -11,9 +11,16 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _pkg_version
 from typing import IO, Any, Literal, overload
 
 from . import _motoml
+
+try:
+    __version__ = _pkg_version("motoml")
+except PackageNotFoundError:  # pragma: no cover - direct source tree import
+    __version__ = "0.1.0"
 
 type ParseMode = Literal["strict", "trusted"]
 
@@ -432,6 +439,7 @@ __all__ = [
     "TOMLDecodeError",
     "TomlDocument",
     "TomlView",
+    "__version__",
     "dump",
     "dumps",
     "has_gpu",

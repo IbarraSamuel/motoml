@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  mojo-tests:
+    name: Mojo tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: prefix-dev/setup-pixi@v0.9.4
+        with:
+          pixi-version: latest
+          cache: true
+
+      - name: Run Mojo test suite
+        run: pixi run tests
+
+  python-tests:
+    name: Python tests (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        python-version: ["3.13", "3.14"]
+    env:
+      MOTOML_DISABLE_GPU: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+
+      - name: Install build dependencies
+        run: |
+          uv venv --python "${{ matrix.python-version }}" .build-venv
+          uv pip install --python .build-venv/bin/python \
+            --extra-index-url https://whl.modular.com/nightly/simple/ \
+            --index-strategy unsafe-best-match \
+            --prerelease=allow \
+            "hatchling>=1.26" packaging "mojo-compiler>=1.3.0.dev2026120205,<2.0.0"
+
+      - name: Build wheel
+        run: |
+          uv build --wheel --no-build-isolation \
+            --python .build-venv/bin/python \
+            --out-dir dist/
+
+      - name: Validate wheel metadata
+        run: uvx twine check --strict dist/*.whl
+
+      - name: Test installed wheel in isolated venv
+        run: |
+          uv venv --python "${{ matrix.python-version }}" /tmp/test-venv
+          uv pip install --python /tmp/test-venv/bin/python \
+            --extra-index-url https://whl.modular.com/nightly/simple/ \
+            --index-strategy unsafe-best-match \
+            --prerelease=allow \
+            dist/*.whl pytest
+          (cd /tmp && /tmp/test-venv/bin/pytest -o pythonpath= "$GITHUB_WORKSPACE/tests/python")
