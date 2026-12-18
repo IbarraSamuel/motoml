@@ -45,12 +45,15 @@ flowchart TD
 |---|---|
 | `src/__init__.mojo` | Public package re-exports (`parse_toml`, `Toml`, `Kind`, `Mode`, iterators, temporals) |
 | `src/mode.mojo` | Compile-time-foldable `Mode` enum (`Strict`, `Eager`, `Trusted`) |
-| `src/parser.mojo` | `try_parse_toml`, `parse_toml`, `parse_toml_file`, `TomlFile`, `toml_to_tagged_json` |
+| `src/parser.mojo` | `try_parse_toml`, `parse_toml`, `parse_toml_file`, `TomlFile`, reusable `TomlParser`, `toml_to_tagged_json` |
 | `src/result.mojo` | Linear `Result[T, E]` (comptime-friendly) and register-passable `ScalarResult[T]` |
 | `src/mmap_file.mojo` | POSIX `mmap` read-only file handle (`MappedFile`) |
 | `src/tape/node.mojo` | 32-byte `Node`, `NodeKind`, `NodeFlags`, and `KeySeg` |
-| `src/tape/lexer.mojo` | 256-byte character-class LUT, SIMD UTF-8 DFA, comment/whitespace skippers, scalar classifier |
-| `src/tape/decode.mojo` | SWAR integer decoder, Clinger `Float64` decoder, SIMD string unescaping to buffer/writer |
+| `src/tape/lexer.mojo` | 256-byte character-class LUT, Keiser-Lemire SIMD UTF-8 validator, hybrid SIMD string/comment/whitespace scanners, scalar classifier |
+| `src/tape/decode.mojo` | SWAR integer decoder, fast float integration, speculative 16-byte SIMD string unescaping to buffer/writer |
+| `src/tape/fast_float.mojo` | Clinger + out-of-line Eisel-Lemire + Mushtak-Lemire 128-bit `Float64` conversion and SWAR 4/8-digit parsing |
+| `src/tape/fast_float_tables.mojo` | Precomputed 128-bit powers-of-ten LUT covering exponents `[-342, 308]` |
+| `src/tape/fmt_num.mojo` | Division-free jeaiii/yyjson integer formatter and native `UInt128` Dragonbox float formatter |
 | `src/tape/key_index.mojo` | Adaptive two-tier key lookup & duplicate detector (`SMALL_TABLE_LIMIT = 8` + flat hash table) |
 | `src/tape/reader.mojo` | `_Parser[strict]` stateful flat-tape builder and cold `line:col` error formatter |
 | `src/types/kind.mojo` | Runtime `KindTag` enum and compile-time `_Kind[id]` tokens (`Kind.String`, `Kind.Str`, ...) |
@@ -60,9 +63,9 @@ flowchart TD
 | `src/types/view.mojo` | 32-byte `Toml`, `TomlTable`, `TomlArray`, iterators, and `take[T]()` / `try_take[T]()` reflection engine |
 | `src/types/attr.mojo` | `@__annotation` schema metadata (`toml_attr`, `CaseStyle`) and compile-time case/attribute folding |
 | `src/types/reflection.mojo` | Container/union trait helpers, partial destruction, and cold-path `line:col` + path error builders |
-| `src/types/ser.mojo` | 4 KB stack-buffered two-pass TOML 1.1 serializer (`to_toml`, `write_toml`, `try_to_toml`) |
+| `src/types/ser.mojo` | Direct-to-`String` / 4 KB stack-buffered two-pass TOML 1.1 serializer (`to_toml`, `write_toml`, `try_to_toml`) with compile-time key tokens |
 | `src/types/one_of.mojo` | Reflectable `OneOf[*Ts]` wrapper over `Variant[*Ts]` |
-| `src/types/json.mojo` | 4 KB stack-buffered `_JsonBufWriter` and SIMD JSON escaping |
+| `src/types/json.mojo` | Direct-to-`String` / 4 KB stack-buffered `_JsonBufWriter` and speculative 16-byte SIMD JSON escaping |
 
 ---
 
@@ -114,7 +117,7 @@ Real-world TOML files (such as `Cargo.lock`, `pyproject.toml`, and nested config
 
 ### 3.4 Pointer-Passed Stateful Engines (`not RegisterPassable`)
 
-In Mojo `1.3`, `List[T]`, `String`, and `Array[T, N]` conform to `RegisterPassable`, so structs composed of them implicitly become `RegisterPassable`. For large stateful engines (`_Parser` = ~160 bytes, `KeyIndex` = 48 bytes, `_JsonBufWriter` = ~4,112 bytes), implicit `RegisterPassable` causes non-inlined `mut self` calls (such as cold `_fail` paths, recursive container parsers, `_promote_table`, or `flush`) to copy `self` by value through stack `sret` slots and spill register-resident cursors.
+In Mojo `1.3.0`, `List[T]`, `String`, and `Array[T, N]` conform to `RegisterPassable`, so structs composed of them implicitly become `RegisterPassable`. For large stateful engines (`_Parser` = ~160 bytes, `KeyIndex` = 48 bytes, `_JsonBufWriter` = ~4,112 bytes), implicit `RegisterPassable` causes non-inlined `mut self` calls (such as cold `_fail` paths, recursive container parsers, `_promote_table`, or `flush`) to copy `self` by value through stack `sret` slots and spill register-resident cursors.
 
 Explicitly marking `_Parser`, `KeyIndex`, and `_JsonBufWriter` as `(Movable, not RegisterPassable)` forces memory-addressed pointer passing (`8` bytes in `x0` on ARM64) across all call boundaries while keeping hot fields in registers inside loops.
 
@@ -154,17 +157,17 @@ $$\text{last\_child} - \text{first\_child} == \text{len} - 1 \implies c_i == \te
 - **`NodeFlags.CONTIGUOUS`**: Set at the end of `_parse_array_node` (and `_finalize_aot_slots`) whenever `len <= 1` or `last_child - first_child == len - 1`. `arr[i]` resolves in **1 addition (`first_child + UInt32(i)`)** with **zero auxiliary memory** across `Strict`, `Trusted`, and `Eager`!
 - **`NodeFlags.SLOTTED`**: Set when an array is non-contiguous (contains non-empty nested arrays/tables) and `len > 8` (or any non-contiguous array in `Mode.Eager`), storing child indices in `store.array_slots[node.start .. node.start + node.len]` for O(1) lookup. Non-contiguous lazy arrays with `<= 8` elements walk at most 7 sibling links with zero `array_slots` allocation.
 
-### 4.4 SWAR & Clinger Scalar Codecs (`src/tape/decode.mojo`, `src/types/tempo.mojo`)
+### 4.4 SWAR, Eisel–Lemire, & Dragonbox Scalar Codecs (`src/tape/decode.mojo`, `src/tape/fast_float.mojo`, `src/tape/fmt_num.mojo`, `src/types/tempo.mojo`)
 
-- **Integers**: Canonical decimal integers (`NodeFlags.CANONICAL`) skip sign/base/underscore branches and decode 4 or 8 ASCII digits in parallel via SWAR (`_parse_4d_swar`, `_parse_8d_swar`).
-- **Floats**: Canonical and scientific floats with `<= 15` significant digits and `|effective_exp| <= 22` compute `Float64(acc) * _pow10(e)` or `Float64(acc) / _pow10(-e)` — guaranteed IEEE-754 round-to-nearest-even exact by Clinger's theorem because both `Float64(acc)` (`< 2^53`) and `10^k` (`0 <= k <= 22`) are exact in binary64. Numbers exceeding 15 significant digits or extreme exponents fall back to `atof`.
-- **Temporals**: Fixed-offset arithmetic decodes `YYYY-MM-DD` and `HH:MM[:SS[.nanos]]` directly from bytes, and `_DIGIT_PAIRS` (200-byte `"0001...99"` LUT) formats `Date`, `Time`, `DateTime`, and JSON integers directly into stack buffers without intermediate `String` allocations.
+- **Integers**: Canonical decimal integers (`NodeFlags.CANONICAL`) skip sign/base/underscore branches and decode 4 or 8 ASCII digits in parallel via SWAR (`_parse_4d_swar`, `_parse_8d_swar`). Integer serialization uses a division-free jeaiii/yyjson formatter (`fmt_num.mojo`).
+- **Floats**: Canonical and scientific floats with `<= 15` significant digits and `|effective_exp| <= 22` hit the fast Clinger path; full 19-digit mantissas and exponents in `[-342, 308]` resolve via out-of-line Eisel–Lemire + Mushtak–Lemire 128-bit conversion (`fast_float.mojo`, `fast_float_tables.mojo`) without heap `atof` fallbacks. Float formatting uses a native `UInt128` Dragonbox implementation (`fmt_num.mojo`).
+- **Temporals**: SWAR 4-digit parsing, branchless days-in-month LUTs, and 16-bit `_put_2d` stores decode and format `Date`, `Time`, and `DateTime` directly without intermediate `String` allocations.
 
 ---
 
 ## 5. Stack-Buffered JSON Streaming (`src/types/json.mojo`)
 
-`doc.to_json(writer)` wraps the caller's `Writer` in `_JsonBufWriter[W]` (4 KB stack `Array[Byte, 4096]`, `not RegisterPassable`):
+`doc.to_json(writer)` wraps the caller's `Writer` in `_JsonBufWriter[W]` (`not RegisterPassable`), specializing `W == String` to write directly into the destination `String`'s raw backing buffer (zero intermediate 4 KB copies/flushes) while using a 4 KB stack buffer for generic `Writer`s:
 
 1. **Compile-Time Literal Stores (`put_lit[s: StaticString]()`)**: Taking JSON structural tags (`'{"type": "string", "value": "'`, `'": '`, `'"}'`) as `comptime` parameters makes `N = s.byte_length()` a compile-time constant, allowing LLVM to lower every tag write into 1–2 unaligned NEON/GPR store instructions instead of variable-length `memcpy` dispatch.
 2. **Single-Pass Escaped String Streaming (`_put_toml_string_as_json_impl`)**: Unescapes TOML 1.1 escapes (`\xHH`, `\uHHHH`, `\UHHHHHHHH`, multiline `\<ws>\n`) and re-escapes JSON control/quote characters directly into the 4 KB stack buffer in one pass without allocating an intermediate `String`.
@@ -185,12 +188,12 @@ $$\text{last\_child} - \text{first\_child} == \text{len} - 1 \implies c_i == \te
   - For each reflected struct field `NAME` (with compile-time `NAME_LEN = NAME.byte_length()`), `_get_field` first inspects `nodes_ptr[hint_idx]`: if unescaped and `key_len == NAME_LEN` and `_bytes_equal(..., NAME_LEN)` (which constant-folds into a single 32-bit/64-bit load+compare for typical field names), it advances `hint_idx = cnode.next_sibling` and returns in **O(1) with zero hashing**.
   - If an `Optional` or defaulted field is absent in the TOML table, `find_by_bytes` returns `NO_NODE` *without* clobbering `hint_idx`, so `hint_idx` remains aligned on the very next in-order field! If fields appear out of order, `find_by_bytes` locates the field and re-synchronizes `hint_idx = found.next_sibling`.
 - **Container & Sum-Type Coverage**:
-  - Supports `List[T]`, fixed-size `Array[T, N]`, heterogeneous `Tuple[*Ts]`, `Set[T]`, `Dict[String | StringSpan | __enum, V]`, `Optional[T]`, `OneOf[*Ts]`, fieldless `__enum`s, and unit / single-payload / multi-payload `__union`s (untagged, externally tagged, internally tagged, and adjacently tagged).
+  - Supports `List[T]`, fixed-size `Array[T, N]`, heterogeneous `Tuple[*Ts]`, `Set[T]`, `Dict[String | StringSpan | enum, V]`, `Optional[T]`, `OneOf[*Ts]`, fieldless `enum`s, and unit / single-payload / multi-payload `union`s (untagged, externally tagged, internally tagged, and adjacently tagged).
 - **Exception-Safe Partial Cleanup & Cold-Path Diagnostics**:
   - Structs, `Tuple`s, and `Array`s initialize into `MaybeUninit[T]` and run reverse-order `unsafe_deinit_pointee` on `0 .. i - 1` if element/field `i` fails.
   - Cold-path error handlers (`@inline(.never)`) splice field, dict-key, and `[index]` segments with 1-based source `(line:col)` locations (e.g. `TOML take error at routes[1].port (8:8): ...`) with zero hot-path overhead.
-- **Two-Pass Stack-Buffered Serializer (`src/types/ser.mojo`)**:
-  - `write_toml` / `to_toml` stream through `_JsonBufWriter` (4 KB stack buffer, SIMD escaping including `0x7F` DEL, `_DIGIT_PAIRS` integer/temporal formatting), emitting inline scalars/arrays (and empty `key = []` table arrays) in Pass 1 before `[section]` and `[[array_of_tables]]` headers in Pass 2 (~160 ns/call).
+- **Two-Pass Direct-to-`String` / Stack-Buffered Serializer (`src/types/ser.mojo`)**:
+  - `write_toml` / `to_toml` stream through `_JsonBufWriter` (writing directly into `String` storage or a 4 KB stack buffer, with speculative 16-byte SIMD escaping including `0x7F` DEL, compile-time pre-formatted key tokens via `get_static_string`, and `fmt_num` integer/Dragonbox float formatting), emitting inline scalars/arrays (and empty `key = []` table arrays) in Pass 1 before `[section]` and `[[array_of_tables]]` headers in Pass 2 (~80 ns/call).
 
 ---
 
@@ -229,7 +232,7 @@ Where original APIs forced heap allocations (`String` copies on string reads, st
 
 ---
 
-## 9. Performance Summary (Apple Silicon, Mojo `1.3`)
+## 9. Performance Summary (Apple Silicon, Mojo `1.3.0`)
 
 ### 9.1 1 MB Corpora (`bench_lazy.mojo`, 15-run median MB/s)
 

@@ -18,7 +18,7 @@ Fast, spec-compliant TOML 1.1 parser and view API for Mojo.
   - `try_parse_toml`, `try_take`, and `try_to_toml` return a linear `Result` for compile-time (`comptime`) serde or branch-based error handling.
 - **Single 32-Byte `Toml` View & Full Bidirectional Serde**:
   - **Unchecked fast cast**: `val[Kind.Integer]`, `val[Kind.String]`, and zero-copy `val[Kind.Str]` (`StringSpan`, aborts on missing/mismatch).
-  - **Checked extraction & compile-time reflection (`take[T]()`)**: `Int` / fixed-width integers (`Int8`..`Int64`, `UInt8`..`UInt64`, `Float32`), zero-copy `StringSpan[origin]`, `List[T]`, `Array[T, N]`, `Tuple[*Ts]`, `Set[T]`, `Dict[K, V]`, `Optional[T]`, `OneOf[...]`, `take[*Ts]()`, fieldless `__enum`s, untagged / externally / internally / adjacently tagged `__union`s, and Mojo structs.
+  - **Checked extraction & compile-time reflection (`take[T]()`)**: `Int` / fixed-width integers (`Int8`..`Int64`, `UInt8`..`UInt64`, `Float32`), zero-copy `StringSpan[origin]`, `List[T]`, `Array[T, N]`, `Tuple[*Ts]`, `Set[T]`, `Dict[K, V]`, `Optional[T]`, `OneOf[...]`, `take[*Ts]()`, fieldless `enum`s, untagged / externally / internally / adjacently tagged `union`s, and Mojo structs.
   - **Zero-cost `@__annotation` schema customization (`toml_attr`)**: `kebab_case` / `rename_all(style)`, `rename`, `alias`, `default`, `default_init`, `skip`, `skip_if_empty`, `deny_unknown_fields`, `flatten` (nested structs & catch-all `Dict`), and union `tag` / `content`.
   - **High-throughput TOML 1.1 serialization (`to_toml` / `write_toml`)**: Two-pass buffered serializer emitting idiomatic TOML keys, `[sections]`, and `[[array_of_tables]]`.
   - **Zero-allocation iteration & streaming**: `eager_items()`, `items_span()`, `eager_keys()`, `keys_span()`, `write_string_to(w)`, and `write_key_to(w)` alongside `items()` and `keys()`.
@@ -30,7 +30,7 @@ Fast, spec-compliant TOML 1.1 parser and view API for Mojo.
 
 ## Installation & Setup
 
-`motoml` is managed with [Pixi](https://pixi.sh).
+`motoml` targets stable **Mojo `1.3.0`** (and **MAX `26.8.0`** for optional GPU acceleration) and is managed with [Pixi](https://pixi.sh).
 
 ```bash
 # Clone the repository
@@ -146,9 +146,9 @@ def main() raises:
     print("Order timeout (ms):", config.routes[1].timeout_ms.value())
 ```
 
-### Unions & Polymorphic Values (`OneOf`, `__union`, `take[*Ts]()`)
+### Unions & Polymorphic Values (`OneOf`, `union`, `take[*Ts]()`)
 
-Handle heterogeneous TOML fields using `OneOf[...]` inside structs, single-payload `__union` enums, or ad-hoc `val.take[*Ts]()` returning a `Variant`:
+Handle heterogeneous TOML fields using `OneOf[...]` inside structs, single-payload `union` enums, or ad-hoc `val.take[*Ts]()` returning a `Variant`:
 
 ```mojo
 from std.collections import List
@@ -161,7 +161,7 @@ struct TcpTarget(Copyable, Movable):
 struct UnixTarget(Copyable, Movable):
     var socket: String
 
-__union Upstream(Copyable, Movable):
+union Upstream(Copyable, Movable):
     case tcp(TcpTarget)
     case unix(UnixTarget)
 
@@ -204,7 +204,7 @@ from std.collections import Dict
 from motoml import parse_toml, to_toml, toml_attr
 
 @__annotation(toml_attr.kebab_case)
-__enum LogLevel(Copyable, Writable):
+enum LogLevel(Copyable, Writable):
     case debug
     case warn_only
 
@@ -352,8 +352,8 @@ def main() raises:
 | `val[Kind.Boolean]` | `Bool` | Unchecked `Bool` |
 | `val[Kind.Date]` / `Time` / `DateTime` | `Date` / `Time` / `DateTime` | Unchecked temporal value |
 | `val[Kind.Table]` / `val[Kind.Array]` | `TomlTable` / `TomlArray` | Narrow view to typed table or array wrapper |
-| `val.take[T]()` / `val.try_take[T]()` | `T` / `Result[T]` | Checked extraction into scalar, fixed-width int/float, `StringSpan`, temporal, `List`, `Array`, `Tuple`, `Set`, `Dict`, `Optional`, `OneOf`, `__enum`, `__union`, or struct `T` |
-| `to_toml(v)` / `write_toml(v, w)` / `try_to_toml(v)` | `String` / `None` / `Result[String]` | Serialize a struct, `Dict`, or table-valued `__union` to TOML 1.1 |
+| `val.take[T]()` / `val.try_take[T]()` | `T` / `Result[T]` | Checked extraction into scalar, fixed-width int/float, `StringSpan`, temporal, `List`, `Array`, `Tuple`, `Set`, `Dict`, `Optional`, `OneOf`, `enum`, `union`, or struct `T` |
+| `to_toml(v)` / `write_toml(v, w)` / `try_to_toml(v)` | `String` / `None` / `Result[String]` | Serialize a struct, `Dict`, or table-valued `union` to TOML 1.1 |
 | `val.string_span()` / `val.key_span()` | `Optional[StringSpan]` | Zero-copy borrowed UTF-8 span if contiguous (always available in `Mode.Eager`) |
 | `val.key()` / `val.key_str()` | `String` / `StringSpan` | Decoded node key (`key_str()` zero-copy in `Mode.Eager`) |
 | `val.write_string_to(w)` / `write_key_to(w)` | `None raises` | Stream decoded string or key directly to `Writer` without heap allocation |
@@ -371,7 +371,7 @@ def main() raises:
 src/
 ├── __init__.mojo        # Public re-exports
 ├── mode.mojo            # Mode.Strict, Mode.Eager, Mode.Trusted
-├── parser.mojo          # parse_toml, try_parse_toml, parse_toml_file, TomlFile
+├── parser.mojo          # parse_toml, try_parse_toml, parse_toml_file, TomlFile, TomlParser
 ├── result.mojo          # Linear Result[T, E] and internal ScalarResult[T]
 ├── mmap_file.mojo       # Read-only memory-mapped file handle
 ├── tape/                # Flat-tape parsing engine (shared by all modes)
@@ -379,6 +379,9 @@ src/
 │   ├── key_index.mojo   # Open-addressing hash index for O(1) lookup & dup checks
 │   ├── lexer.mojo       # SIMD UTF-8, whitespace/comment, and scalar scanners
 │   ├── decode.mojo      # Unified scalar & string escape validators/decoders
+│   ├── fast_float.mojo  # Clinger + Eisel-Lemire + Mushtak-Lemire Float64 parser
+│   ├── fast_float_tables.mojo  # Precomputed 128-bit powers-of-ten LUT
+│   ├── fmt_num.mojo     # Division-free integer & UInt128 Dragonbox float formatters
 │   └── reader.mojo      # Stateful flat-tape parser with cold line:col errors
 └── types/               # Public value types, views, ownership, and codecs
     ├── attr.mojo        # Schema annotations (toml_attr, CaseStyle)
@@ -397,7 +400,7 @@ src/
 
 ## Benchmarks
 
-Measured with Mojo `1.3` on Apple Silicon (macOS):
+Measured with Mojo `1.3.0` on Apple Silicon (macOS):
 
 ### 1 MB Synthetic & Hold-Out Corpora (`pixi run bench-lazy`, 15 runs median)
 
@@ -454,25 +457,26 @@ pixi run bench-generic
 
 ---
 
----
-
 ## Python Package
 
 `motoml` is also exposed as a root Python package backed by a native Mojo CPython extension (`python/motoml/_motoml.so`), built automatically via Hatchling (`hatch_build.py`).
 
 ### Installation
 
-While `motoml` tracks Mojo `1.3` nightly, installing the Python package pulls **`mojo-compiler`** from Modular's nightly wheel index. Install the optional **`[max]`** (or **`[gpu]`**) extra to enable `GpuTomlParser`:
+`motoml` targets stable **Mojo `1.3.0`** (`mojo-compiler>=1.3.0,<2.0.0`) directly from PyPI. Install the optional **`[max]`** (or **`[gpu]`**) extra (`max-core>=26.8.0`) to enable `GpuTomlParser`:
 
 ```bash
 # Install from PyPI with pip (CPU-only, mojo-compiler only)
-python -m pip install motoml --extra-index-url https://whl.modular.com/nightly/simple/ --pre
+python -m pip install motoml
 
 # Or install with uv
-uv pip install motoml --extra-index-url https://whl.modular.com/nightly/simple/ --index-strategy unsafe-best-match --prerelease=allow
+uv pip install motoml
 
-# Install from source with MAX GPU acceleration (mojo-compiler + max-core)
-python -m pip install ".[max]" --extra-index-url https://whl.modular.com/nightly/simple/ --pre
+# Install with MAX GPU acceleration (mojo-compiler + max-core)
+python -m pip install "motoml[max]"
+
+# Or install from source with MAX GPU acceleration
+python -m pip install ".[max]"
 
 # Local development & pytest with uv
 uv sync --no-install-project --group dev --group test
