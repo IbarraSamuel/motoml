@@ -10,7 +10,7 @@ Credits:
 """
 
 from std.builtin._enum import __Union
-from std.builtin.enum_like import EnumLike
+from std.builtin._enum import EnumLike
 from std.builtin.globals import global_constant
 from std.builtin.rebind import downcast
 from std.builtin.tuple import __TupleLike
@@ -580,7 +580,7 @@ def _write_inline_union[
             comptime elts = TypeList[Trait=AnyType, CaseTuple.__element_types]()
             comptime CNAME = _effective_case_name[E, i]()
             var cname_s: StaticString = materialize[CNAME]()
-            ref ptup = val._unsafe_get_enum_payload[i]()
+            ref ptup = val.__get_enum_storage().payload_ptr[i]()[]
 
             comptime if case .some(tag_key) = tag_opt:
                 var tag_s: StaticString = materialize[tag_key]()
@@ -1255,7 +1255,7 @@ def _write_root_union[
             comptime elts = TypeList[Trait=AnyType, CaseTuple.__element_types]()
             comptime CNAME = _effective_case_name[E, i]()
             var cname_s: StaticString = materialize[CNAME]()
-            ref ptup = val._unsafe_get_enum_payload[i]()
+            ref ptup = val.__get_enum_storage().payload_ptr[i]()[]
 
             comptime if case .some(tag_key) = tag_opt:
                 var tag_s: StaticString = materialize[tag_key]()
@@ -1317,7 +1317,7 @@ def _write_root_union[
 
 
 def write_toml[T: AnyType, W: Writer, //](value: T, mut writer: W) raises:
-    """Serialize a Mojo struct, `Dict`, or tagged/table `__union` to TOML 1.1 into `writer`.
+    """Serialize a Mojo struct, `Dict`, or tagged/table `union` to TOML 1.1 into `writer`.
     """
     var bw = _JsonBufWriter[W, origin_of(writer)](writer)
     var root_path = List[String]()
@@ -1329,14 +1329,14 @@ def write_toml[T: AnyType, W: Writer, //](value: T, mut writer: W) raises:
         _write_table_section(value, True, root_path, None, bw, need_blank)
     else:
         raise Error(
-            t"TOML root value must be a struct, Dict, or table-valued __union;"
+            t"TOML root value must be a struct, Dict, or table-valued union;"
             t" got {reflect[T].name()}."
         )
     bw.flush()
 
 
 def to_toml[T: AnyType, //](value: T) raises -> String:
-    """Serialize a Mojo struct, `Dict`, or tagged/table `__union` to a TOML 1.1 `String`.
+    """Serialize a Mojo struct, `Dict`, or tagged/table `union` to a TOML 1.1 `String`.
     """
     var out = String()
     write_toml(value, out)

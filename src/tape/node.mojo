@@ -1,6 +1,6 @@
 """32-byte tape node representation for flat-tape TOML parsing."""
 
-from std.builtin.enum_like import EnumLike
+from std.builtin._enum import EnumLike
 from std.builtin.variadics import ParameterList, TypeList
 
 comptime NO_NODE: UInt32 = 0xFFFFFFFF
@@ -27,7 +27,7 @@ struct NodeKind(
     comptime NaN = Self(10)
     comptime Inf = Self(11)
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "Empty".value,
         "String".value,
         "Integer".value,
@@ -41,7 +41,7 @@ struct NodeKind(
         "NaN".value,
         "Inf".value,
     ].values
-    comptime _enum_case_types = TypeList.splat[12, Tuple[]].values
+    comptime _enum_case_types = TypeList.Splat[12, Tuple[]].values
 
     @always_inline
     def _get_enum_discriminant(self) -> Int:

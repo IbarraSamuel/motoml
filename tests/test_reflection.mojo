@@ -1,4 +1,4 @@
-"""Reflection tests: scalars, temporals, lists, structs, Optional, OneOf, __union, Variant."""
+"""Reflection tests: scalars, temporals, lists, structs, Optional, OneOf, union, Variant."""
 
 from std.builtin.variadics import TypeList
 from std.collections import List, Optional
@@ -232,7 +232,7 @@ struct EndpointB(Equatable, Movable):
     var host: String
 
 
-__union ValueEnum(Movable):
+union ValueEnum(Movable):
     case integer(Int)
     case float(Float64)
     case text(String)
@@ -302,8 +302,8 @@ def test_take_typelist() raises:
     label = "svc"
     port = 8080
     """
-    comptime AnyTypes = TypeList.of[Int, String, EndpointA]()
-    comptime MovableTypes = TypeList.of[
+    comptime AnyTypes = TypeList.Of[Int, String, EndpointA]()
+    comptime MovableTypes = TypeList.Of[
         Trait=Movable & Deinitable, Int, String
     ]()
 

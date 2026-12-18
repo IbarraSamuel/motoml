@@ -1,7 +1,7 @@
 """Public TOML value kinds (`Kind`) and runtime tag (`KindTag`)."""
 
 
-__enum KindTag(Equatable, ImplicitlyCopyable, Writable):
+enum KindTag(Equatable, ImplicitlyCopyable, Writable):
     """Runtime kind tag returned by `Toml.kind()`."""
 
     case String

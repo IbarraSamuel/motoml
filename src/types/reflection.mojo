@@ -1,7 +1,6 @@
 """Internal struct, tuple, array, union, variant, and cold-path error helpers."""
 
-from std.builtin._enum import __Enum, __Union, __UnionStorage
-from std.builtin.enum_like import EnumLike
+from std.builtin._enum import EnumLike, __Enum, __Union, __UnionStorage
 from std.builtin.rebind import downcast
 from std.builtin.tuple import __TupleLike
 from std.builtin.variadics import TypeList, _MLIR
@@ -51,18 +50,18 @@ comptime _IsFieldlessEnum[T: AnyType]: Bool = (
 
 
 comptime _DictEntryType[DictT: Iterable] = downcast[
-    reflect[DictT.IteratorType[origin_of()]].field_at[0].T, Iterator
+    reflect[DictT.IteratorType[origin_of()]].FieldAt[0].T, Iterator
 ].Element
 
 
-comptime _DictKeyType[DictT: Iterable] = reflect[
-    _DictEntryType[DictT]
-].field_at[1].T
+comptime _DictKeyType[DictT: Iterable] = reflect[_DictEntryType[DictT]].FieldAt[
+    1
+].T
 
 
-comptime _DictValType[DictT: Iterable] = reflect[
-    _DictEntryType[DictT]
-].field_at[2].T
+comptime _DictValType[DictT: Iterable] = reflect[_DictEntryType[DictT]].FieldAt[
+    2
+].T
 
 
 trait _VariantConstructible(Movable & Deinitable):
@@ -98,7 +97,7 @@ def _init_union_from_case_tuple[
     comptime assert conforms_to(CaseT, Movable)
     var out_uninit = MaybeUninit[E]()
     var storage_ptr = out_uninit.unsafe_ptr().unsafe_bitcast[Storage]()
-    __get_address_as_uninit_lvalue(storage_ptr._mlir_value) = Storage(
+    __get_address_as_uninit_lvalue(storage_ptr._get_kgen_pointer()) = Storage(
         unsafe_uninitialized=()
     )
     storage_ptr[]._discriminant() = Storage._Discriminant(from_int=case_idx)

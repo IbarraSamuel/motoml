@@ -41,7 +41,7 @@ struct ScalarResult[T: TrivialRegisterPassable](
         return None
 
 
-__union Result[T: Movable, E: Movable & Writable & Deinitable = Error](
+union Result[T: Movable, E: Movable & Writable & Deinitable = Error](
     not Deinitable
 ):
     """Explicitly consumed result type returned by non-raising APIs."""

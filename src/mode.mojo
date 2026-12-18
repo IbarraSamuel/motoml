@@ -1,6 +1,6 @@
 """Parsing and access modes for `motoml`."""
 
-from std.builtin.enum_like import EnumLike
+from std.builtin._enum import EnumLike
 from std.builtin.variadics import ParameterList, TypeList
 
 
@@ -24,10 +24,10 @@ struct Mode(
     comptime Strict = Self(1)
     comptime Trusted = Self(2)
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "Eager".value, "Strict".value, "Trusted".value
     ].values
-    comptime _enum_case_types = TypeList.splat[3, Tuple[]].values
+    comptime _enum_case_types = TypeList.Splat[3, Tuple[]].values
 
     @always_inline
     def _get_enum_discriminant(self) -> Int:

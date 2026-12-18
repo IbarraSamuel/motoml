@@ -226,11 +226,11 @@ def test_flatten_struct_and_dict() raises:
     assert_equal(m2_rt.extra["custom_b"], 20)
 
 
-# --- 3. Fieldless __enum & Rich __union (untagged, external, internal, adjacent) ---
+# --- 3. Fieldless enum & Rich union (untagged, external, internal, adjacent) ---
 
 
 @__annotation(toml_attr.kebab_case)
-__enum LogLevel(Copyable, Equatable, Hashable, Writable):
+enum LogLevel(Copyable, Equatable, Hashable, Writable):
     case trace_all
     case debug
     case info
@@ -250,7 +250,7 @@ struct UnixBackend(Copyable, Equatable, Movable, Writable):
 
 
 @__annotation(toml_attr.tag("type"), toml_attr.kebab_case)
-__union InternalBackend(Copyable, Equatable, Movable, Writable):
+union InternalBackend(Copyable, Equatable, Movable, Writable):
     case disabled()
     case tcp_node(TcpBackend)
     case unix_socket(UnixBackend)
@@ -259,13 +259,13 @@ __union InternalBackend(Copyable, Equatable, Movable, Writable):
 @__annotation(
     toml_attr.tag("kind"), toml_attr.content("data"), toml_attr.snake_case
 )
-__union AdjacentEvent(Copyable, Equatable, Movable, Writable):
+union AdjacentEvent(Copyable, Equatable, Movable, Writable):
     case ping()
     case message(String)
     case coords(Int, Int, String)
 
 
-__union FlexUnion(Copyable, Equatable, Movable, Writable):
+union FlexUnion(Copyable, Equatable, Movable, Writable):
     case off()
     case port(Int)
     case host_port(String, UInt16)
@@ -273,7 +273,7 @@ __union FlexUnion(Copyable, Equatable, Movable, Writable):
 
 
 def test_enums_and_rich_unions() raises:
-    # Fieldless __enum (plain, escaped, kebab-case, invalid)
+    # Fieldless enum (plain, escaped, kebab-case, invalid)
     var edoc = parse_toml(
         'l1 = "trace-all"\nl2 = "\\u0069nfo"\nl3 = "warn-only"\n'
     )

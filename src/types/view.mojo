@@ -1,7 +1,7 @@
 """Unified 32-byte `Toml` view, typed container views, iterators, and reflection."""
 
 from std.builtin._enum import __Enum, __Union
-from std.builtin.enum_like import EnumLike
+from std.builtin._enum import EnumLike
 from std.builtin.rebind import downcast
 from std.builtin.tuple import __TupleLike
 from std.builtin.variadics import TypeList, _MLIR
@@ -70,7 +70,7 @@ from .store import _Store
 from .tempo import Date, DateTime, Time
 
 
-comptime KindPayload[id: Int, o: ImmOrigin, m: Mode] = TypeList.of[
+comptime KindPayload[id: Int, o: ImmOrigin, m: Mode] = TypeList.Of[
     String,
     Int,
     Float64,
@@ -1415,7 +1415,7 @@ struct Toml[
         else:
             comptime assert False, String(
                 t"Unsupported Dict key type {reflect[K].name()} for"
-                t" Toml.take[Dict](); expected String, StringSpan, or __enum."
+                t" Toml.take[Dict](); expected String, StringSpan, or enum."
             )
 
     def _take_dict_filtered[
@@ -1966,7 +1966,7 @@ struct Toml[
 
     def take[T: Movable & Deinitable](self) raises -> T:
         """Checked extraction into `T` (scalar, temporal, `TomlTable`, `TomlArray`,
-        `List`, `Array`, `Tuple`, `Set`, `Dict`, `Optional`, `__enum`, `__union`,
+        `List`, `Array`, `Tuple`, `Set`, `Dict`, `Optional`, `enum`, `union`,
         `OneOf`, or struct)."""
         comptime Tr = reflect[T]
 
@@ -2090,7 +2090,7 @@ struct Toml[
         elif Tr.base_name() == "Variant":
             raise self._leaf_err(
                 "Direct Variant reflection is not supported; use take[*Ts](),"
-                " take[TypeList](), a __union, or OneOf[*Ts]."
+                " take[TypeList](), a union, or OneOf[*Ts]."
             )
         elif Tr.is_struct():
             return self._take_struct[T]()

@@ -1,6 +1,6 @@
 """Schema customization annotations (`toml_attr`, `CaseStyle`) and compile-time metadata queries."""
 
-from std.builtin.enum_like import EnumLike
+from std.builtin._enum import EnumLike
 from std.builtin.variadics import ParameterList, TypeList
 from std.collections.string.string_span import get_static_string
 from std.memory import MutPointer
@@ -19,7 +19,7 @@ struct CaseStyle(EnumLike, Equatable, TrivialRegisterPassable, Writable):
     comptime screaming_snake = Self(4)
     comptime screaming_kebab = Self(5)
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "snake".value,
         "kebab".value,
         "camel".value,
@@ -27,7 +27,7 @@ struct CaseStyle(EnumLike, Equatable, TrivialRegisterPassable, Writable):
         "screaming_snake".value,
         "screaming_kebab".value,
     ].values
-    comptime _enum_case_types = TypeList.splat[6, Tuple[]].values
+    comptime _enum_case_types = TypeList.Splat[6, Tuple[]].values
 
     @always_inline
     def _get_enum_discriminant(self) -> Int:
@@ -246,7 +246,7 @@ struct _Content(Deinitable, ImplicitlyCopyable):
 struct toml_attr:
     """Compile-time schema annotations for `motoml` reflection (`take[T]()` and `to_toml()`).
 
-    Attach to structs, struct fields, `__enum`s, or `__union`s via `@__annotation(...)`:
+    Attach to structs, struct fields, `enum`s, or `union`s via `@__annotation(...)`:
 
     ```mojo
     from motoml import toml_attr, parse_toml, to_toml
@@ -308,13 +308,13 @@ struct toml_attr:
 
     @staticmethod
     def tag(key: StaticString) -> _Tag:
-        """Use internal or adjacent union tagging on a `__union` under table key `key`.
+        """Use internal or adjacent union tagging on a `union` under table key `key`.
         """
         return _Tag(key)
 
     @staticmethod
     def content(key: StaticString) -> _Content:
-        """Pair with `toml_attr.tag(...)` on a `__union` to place payloads under `key`.
+        """Pair with `toml_attr.tag(...)` on a `union` to place payloads under `key`.
         """
         return _Content(key)
 
@@ -395,7 +395,9 @@ def _effective_field_name[T: AnyType, idx: Int]() -> StaticString:
 def _effective_case_name[E: EnumLike, idx: Int]() -> StaticString:
     """Compute the effective TOML case name for case `idx` of `E` completely at compile time.
     """
-    comptime raw = StaticString(ParameterList[E._enum_case_names]()[idx])
+    comptime raw = StaticString(
+        StringLiteral[ParameterList[E._enum_case_names]()[idx]]()
+    )
     comptime style_opt = _type_rename_all[E]()
     comptime if case .some(style) = style_opt:
         return _convert_case_static[raw, style]()
@@ -489,7 +491,7 @@ def _write_field_default[
             comptime if conforms_to(FT[i], _IsDefaultAttr):
                 if not written:
                     comptime AttrT = FT[i]
-                    comptime ValT = reflect[AttrT].field_at[0].T
+                    comptime ValT = reflect[AttrT].FieldAt[0].T
                     ref val_ref = reflect[AttrT].field_ref[0](attrs[i])
                     comptime if ValT == FieldT:
                         comptime assert conforms_to(ValT, Copyable)
