@@ -20,7 +20,7 @@ from . import _motoml
 try:
     __version__ = _pkg_version("motoml")
 except PackageNotFoundError:  # pragma: no cover - direct source tree import
-    __version__ = "0.1.0"
+    __version__ = "1.3.0"
 
 type ParseMode = Literal["strict", "trusted"]
 

@@ -98,10 +98,7 @@ jobs:
         run: |
           uv venv --python "${{ matrix.python-version }}" .build-venv
           uv pip install --python .build-venv/bin/python \
-            --extra-index-url https://whl.modular.com/nightly/simple/ \
-            --index-strategy unsafe-best-match \
-            --prerelease=allow \
-            "hatchling>=1.26" packaging "mojo-compiler>=1.3.0.dev2026120205,!=1.3.0.dev2026120305,<2.0.0"
+            "hatchling>=1.26" packaging "mojo-compiler>=1.3.0,<2.0.0"
 
       - name: Build wheel
         run: |
@@ -128,9 +125,6 @@ jobs:
         run: |
           uv venv --python "${{ matrix.python-version }}" /tmp/test-venv
           uv pip install --python /tmp/test-venv/bin/python \
-            --extra-index-url https://whl.modular.com/nightly/simple/ \
-            --index-strategy unsafe-best-match \
-            --prerelease=allow \
             dist/*.whl pytest
           (cd /tmp && /tmp/test-venv/bin/pytest -o pythonpath= "$GITHUB_WORKSPACE/tests/python")
 
@@ -169,10 +163,7 @@ jobs:
         run: |
           uv venv --python "${{ matrix.python-version }}" .build-venv
           uv pip install --python .build-venv/bin/python \
-            --extra-index-url https://whl.modular.com/nightly/simple/ \
-            --index-strategy unsafe-best-match \
-            --prerelease=allow \
-            "hatchling>=1.26" packaging "mojo-compiler>=1.3.0.dev2026120205,!=1.3.0.dev2026120305,<2.0.0"
+            "hatchling>=1.26" packaging "mojo-compiler>=1.3.0,<2.0.0"
 
       - name: Build wheel
         run: |
@@ -214,9 +205,6 @@ jobs:
         run: |
           uv venv --python "${{ matrix.python-version }}" /tmp/test-venv
           uv pip install --python /tmp/test-venv/bin/python \
-            --extra-index-url https://whl.modular.com/nightly/simple/ \
-            --index-strategy unsafe-best-match \
-            --prerelease=allow \
             dist/*.whl pytest
           (cd /tmp && /tmp/test-venv/bin/pytest -o pythonpath= "$GITHUB_WORKSPACE/tests/python")
 
