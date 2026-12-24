@@ -1,0 +1,48 @@
+context:
+  version: "1.3.1"
+
+package:
+  name: motoml
+  version: ${{ version }}
+
+source:
+  - path: ..
+
+build:
+  number: 0
+  script:
+    - mkdir -p ${{ PREFIX }}/lib/mojo
+    - export MODULAR_HOME=${{ PREFIX }}/share/max
+    - ${{ PREFIX }}/bin/mojo precompile src/ -o ${{ PREFIX }}/lib/mojo/motoml.mojoc
+
+requirements:
+  build:
+    - mojo-compiler ==1.3.0
+  host:
+    - mojo-compiler ==1.3.0
+  run:
+    - ${{ pin_compatible('mojo-compiler', exact=true) }}
+
+tests:
+  - script:
+      - if: unix
+        then:
+          - test -f "$PREFIX/lib/mojo/motoml.mojoc"
+          - export MODULAR_HOME=$PREFIX/share/max
+          - $PREFIX/bin/mojo run tests/test_mojoc_consumer.mojo
+          - $PREFIX/bin/mojo build -O3 tests/test_mojoc_consumer.mojo -o test_mojoc_consumer
+          - ./test_mojoc_consumer
+    files:
+      source:
+        - tests/test_mojoc_consumer.mojo
+
+about:
+  homepage: https://github.com/IbarraSamuel/motoml
+  repository: https://github.com/IbarraSamuel/motoml
+  license: Apache-2.0
+  license_file: LICENSE
+  summary: Fast, spec-compliant TOML 1.1 parser, lazy view, and serializer for Mojo and Python.
+
+extra:
+  maintainers:
+    - IbarraSamuel
