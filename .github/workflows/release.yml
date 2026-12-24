@@ -23,7 +23,7 @@ jobs:
     name: Verify version metadata
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check version consistency
         run: |
@@ -68,7 +68,7 @@ jobs:
     needs: [verify-version]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: astral-sh/setup-uv@v5
         with:
@@ -98,7 +98,7 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
       MOTOML_DISABLE_GPU: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: astral-sh/setup-uv@v5
         with:
@@ -160,7 +160,7 @@ jobs:
     env:
       MOTOML_DISABLE_GPU: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install patchelf
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends patchelf
@@ -345,7 +345,7 @@ jobs:
           - label: Linux ARM64
             os: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: prefix-dev/setup-pixi@v0.11.3
         with:
