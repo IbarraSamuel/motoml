@@ -232,4 +232,4 @@ All symbols exported in `motoml.__all__`:
 | `TomlView` | Lazy node view | Mapping/Sequence-like read-only view (`kind`, `value`, `to_py`, `to_dict`, `to_list`, `to_json`, `view`, `get`, `keys`, `values`, `items`) |
 | `TOMLDecodeError` | Subclass of `ValueError` | Decode/validation error with `msg`, `doc`, `pos`, `lineno`, `colno` |
 | `ParseMode` | `Literal["strict", "trusted"]` | Type alias for the `mode` keyword argument |
-| `__version__` | `str` | Package version (`"1.3.1"`) |
+| `__version__` | `str` | Package version (`"1.3.2"`) |
