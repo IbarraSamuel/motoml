@@ -1,5 +1,5 @@
 context:
-  version: "1.3.1"
+  version: "1.3.2"
 
 package:
   name: motoml
@@ -42,6 +42,16 @@ about:
   license: Apache-2.0
   license_file: LICENSE
   summary: Fast, spec-compliant TOML 1.1 parser, lazy view, and serializer for Mojo and Python.
+  description: |
+    **motoml** is a fast, spec-compliant TOML 1.1 parser, lazy document viewer, and serializer for Mojo. Whether you are loading application configuration files or processing large structured configs at gigabytes per second, `motoml` gives you effortless typed access with complete specification accuracy.
+
+    ### Key Strengths
+    - **100% TOML 1.1 spec compliance:** Passes all 712 official `toml-test` 1.1.0 test cases (218 valid and 494 invalid edge cases) so you never have to worry about subtle config-parsing bugs.
+    - **Blazing CPU throughput:** Parses real-world TOML files at ~1–2.5 GB/s on CPU, with optional batch GPU acceleration via Modular MAX.
+    - **Typed Mojo configuration:** Deserialize TOML directly into Mojo structs, enums, and unions with `take[T]()`, and serialize cleanly back to TOML with `to_toml()`.
+    - **Zero-copy & lazy file access:** Memory-map configuration files (`parse_toml_file` / `parse_file`) and inspect only the keys you need without loading or copying the entire document up front.
+
+    Also available on PyPI (`pip install motoml`) as a drop-in Python `tomllib` replacement and TOML serializer.
 
 extra:
   maintainers:

@@ -8,7 +8,7 @@ If you are writing downstream Mojo or Python code that *consumes* `motoml` rathe
 
 ## Project Overview & Layer Boundaries
 
-`motoml` (v`1.3.1`) is a spec-compliant TOML 1.1 parser, lazy view API, bidirectional reflection serde library, and serializer targeting stable **Mojo `1.3.0`**, **Python `>=3.13`**, and optional **MAX `26.8.0`**.
+`motoml` (v`1.3.2`) is a spec-compliant TOML 1.1 parser, lazy view API, bidirectional reflection serde library, and serializer targeting stable **Mojo `1.3.0`**, **Python `>=3.13`**, and optional **MAX `26.8.0`**.
 
 Respect strict layer boundaries:
 

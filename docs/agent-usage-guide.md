@@ -1,6 +1,6 @@
 # Agent Usage Guide for `motoml`
 
-Compact, high-density reference for AI coding agents writing **Mojo `1.3.0`** or **Python `>=3.13`** code that uses `motoml` (v`1.3.1`).
+Compact, high-density reference for AI coding agents writing **Mojo `1.3.0`** or **Python `>=3.13`** code that uses `motoml` (v`1.3.2`).
 
 ---
 
