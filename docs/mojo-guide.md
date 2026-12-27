@@ -11,7 +11,7 @@ For struct/enum/union reflection and TOML serialization, see [docs/serde-and-ref
 - **Mojo**: `1.3.0` (`mojo = "1.3.*"`)
 - **Optional GPU companion**: MAX `26.8.0` (`max-core`), documented in [docs/python-guide.md](python-guide.md#optional-max-gpu-acceleration-python--mojo)
 
-Add `https://prefix.dev/mojo-forge` alongside `https://prefix.dev/max` and `conda-forge` in your `pixi.toml`, then run:
+Add `https://prefix.dev/mojo-forge` alongside `https://prefix.dev/max` and `https://prefix.dev/conda-forge` in your `pixi.toml`, then run:
 
 ```bash
 pixi add motoml

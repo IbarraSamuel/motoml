@@ -160,8 +160,8 @@ Matches the release workflow in `.github/workflows/release.yml`:
 ```bash
 pixi exec rattler-build build \
   --recipe conda.recipe/recipe.yaml \
-  -c https://conda.modular.com/max \
-  -c conda-forge
+  -c https://prefix.dev/max \
+  -c https://prefix.dev/conda-forge
 ```
 
 ### Version Bump Checklist

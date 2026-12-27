@@ -29,14 +29,14 @@ pip install "motoml[max]"
 
 ### Mojo (`1.3.0`, via Pixi)
 
-`motoml` is published on `https://prefix.dev/mojo-forge` for Linux (`x86_64`, `aarch64`) and macOS (`arm64`). Add the channel alongside `https://prefix.dev/max` and `conda-forge`:
+`motoml` is published on `https://prefix.dev/mojo-forge` for Linux (`x86_64`, `aarch64`) and macOS (`arm64`). Add the channel alongside `https://prefix.dev/max` and `https://prefix.dev/conda-forge`:
 
 ```toml
 [workspace]
 channels = [
     "https://prefix.dev/mojo-forge",
     "https://prefix.dev/max",
-    "conda-forge",
+    "https://prefix.dev/conda-forge",
 ]
 ```
 
