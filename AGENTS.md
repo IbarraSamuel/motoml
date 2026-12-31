@@ -8,13 +8,13 @@ If you are writing downstream Mojo or Python code that *consumes* `motoml` rathe
 
 ## Project Overview & Layer Boundaries
 
-`motoml` (v`1.3.2`) is a spec-compliant TOML 1.1 parser, lazy view API, bidirectional reflection serde library, and serializer targeting stable **Mojo `1.3.0`**, **Python `>=3.13`**, and optional **MAX `26.8.0`**.
+`motoml` (v`1.3.3`) is a spec-compliant TOML 1.1 parser, lazy view API, bidirectional reflection serde library, and serializer targeting stable **Mojo `1.3.0`**, **Python `>=3.13`**, and optional **MAX `26.8.0`**.
 
 Respect strict layer boundaries:
 
-- **`src/`** — Core pure-Mojo `1.3.*` package (`motoml`). **Never import `max` or `layout` in `src/`.**
-  - `src/tape/` — Shared flat-tape parser engine (`node.mojo`, `key_index.mojo`, `lexer.mojo`, `decode.mojo`, `fast_float.mojo`, `fast_float_tables.mojo`, `fmt_num.mojo`, `reader.mojo`).
-  - `src/types/` — Public value types, views, ownership, reflection, JSON streaming, and TOML serialization (`attr.mojo`, `kind.mojo`, `tempo.mojo`, `one_of.mojo`, `reflection.mojo`, `ser.mojo`, `store.mojo`, `json.mojo`, `view.mojo`, `document.mojo`).
+- **`src/motoml/`** — Core pure-Mojo `1.3.*` package (`motoml`). **Never import `max` or `layout` in `src/motoml/`.**
+  - `src/motoml/tape/` — Shared flat-tape parser engine (`node.mojo`, `key_index.mojo`, `lexer.mojo`, `decode.mojo`, `fast_float.mojo`, `fast_float_tables.mojo`, `fmt_num.mojo`, `reader.mojo`).
+  - `src/motoml/types/` — Public value types, views, ownership, reflection, JSON streaming, and TOML serialization (`attr.mojo`, `kind.mojo`, `tempo.mojo`, `one_of.mojo`, `reflection.mojo`, `ser.mojo`, `store.mojo`, `json.mojo`, `view.mojo`, `document.mojo`).
 - **`gpu/`** — Optional MAX GPU companion package (`motoml_gpu`). Imports `motoml`, `max.gpu.host`, and `layout`.
 - **`python/interop/`** — Mojo CPython extension (`core.mojo` shared logic; `cpu_entry.mojo` for CPU-only wheels; `gpu_entry.mojo` when MAX GPU is enabled).
 - **`python/motoml/`** — Python package wrapper (`__init__.py`), typing stub (`_motoml.pyi`), and `py.typed`. **Keep `_motoml.pyi` and `__all__` in sync whenever changing `python/interop/`.**
@@ -83,7 +83,7 @@ Write idiomatic, warning-free **Mojo `1.3.0`** code:
 - Use `@fieldwise_init` (not `@value`).
 - Use `enum` / `union` keywords for sum types.
 - Use `std.*` module imports (`std.collections`, `std.testing`, `std.memory`, `std.sys`, `std.utils`, `std.os`).
-- Keep builds free of compiler warnings across `src/`, `gpu/`, `python/interop/`, and `tests/`.
+- Keep builds free of compiler warnings across `src/motoml/`, `gpu/`, `python/interop/`, and `tests/`.
 
 ---
 
@@ -91,7 +91,7 @@ Write idiomatic, warning-free **Mojo `1.3.0`** code:
 
 1. **32-byte layout**: `sizeof[Node]() == 32`, and public views (`Toml`, `TomlTable`, `TomlArray`) must remain 32-byte `TrivialRegisterPassable` values.
 2. **Pointer-passed stateful engines**: `_Parser`, `KeyIndex`, `_JsonBufWriter`, and `GpuTomlParser` must remain `(Movable, not RegisterPassable)` to avoid stack `sret` copies across call boundaries.
-3. **Drop order in `TomlFile`**: `var doc` must stay declared before `var _file` in `src/parser.mojo` so the document tape always drops before `MappedFile` unmaps memory.
+3. **Drop order in `TomlFile`**: `var doc` must stay declared before `var _file` in `src/motoml/parser.mojo` so the document tape always drops before `MappedFile` unmaps memory.
 4. **Cross-mode parity & TOML 1.1 compliance**:
    - `Mode.Strict` and `Mode.Eager` must pass all **712 / 712** `toml-test` 1.1.0 cases (218 valid + 494 invalid).
    - `Mode.Trusted` must pass all **218 / 218** valid cases.
@@ -101,7 +101,7 @@ Write idiomatic, warning-free **Mojo `1.3.0`** code:
    - `pyproject.toml`: `[project].version`, `[tool.pixi.workspace].version`, `[tool.pixi.package].version`
    - `conda.recipe/recipe.yaml`: `context.version`
    - `python/motoml/__init__.py`: `__version__` fallback
-7. **Public exports**: Keep `src/__init__.mojo`, `gpu/__init__.mojo`, `python/motoml/__init__.py` (`__all__`), and `python/motoml/_motoml.pyi` synchronized when adding or renaming public APIs.
+7. **Public exports**: Keep `src/motoml/__init__.mojo`, `gpu/__init__.mojo`, `python/motoml/__init__.py` (`__all__`), and `python/motoml/_motoml.pyi` synchronized when adding or renaming public APIs.
 
 ---
 

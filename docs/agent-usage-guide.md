@@ -1,6 +1,6 @@
 # Agent Usage Guide for `motoml`
 
-Compact, high-density reference for AI coding agents writing **Mojo `1.3.0`** or **Python `>=3.13`** code that uses `motoml` (v`1.3.2`).
+Compact, high-density reference for AI coding agents writing **Mojo `1.3.0`** or **Python `>=3.13`** code that uses `motoml` (v`1.3.3`).
 
 ---
 
@@ -25,7 +25,7 @@ Compact, high-density reference for AI coding agents writing **Mojo `1.3.0`** or
 
 ## Exact Imports & Symbol Inventory
 
-### Mojo Core (`src/__init__.mojo`)
+### Mojo Core (`src/motoml/__init__.mojo`)
 
 ```mojo
 from motoml import (

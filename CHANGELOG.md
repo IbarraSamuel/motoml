@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.3] - 2026-12-31
+
+### Changed
+- Moved core Mojo package sources from `src/` to `src/motoml/` (leaving `gpu/` unchanged) and bumped the version to `1.3.3`. This gives `motoml` a unique directory/module root to avoid a Mojo compiler/package collision when two `.mojoc` packages are precompiled from the same `src/` folder name and define `enum`/`union`/struct types with matching names (e.g., `Mode`, `Result`, `Kind`, `KindTag`, `CaseStyle`, `OneOf`).
+- Configured explicit `[tool.pixi.package.build.config.pkg]` (`path = "src/motoml"`, `format = "precompiled"`) with `pixi-build-mojo >=0.3.0,<1` in `pyproject.toml`, and updated Pixi tasks, `hatch_build.py`, `conda.recipe/recipe.yaml`, and documentation for the new source path.
+
 ## [1.3.0] - 2026-12-18
 
 ### Changed
@@ -25,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Python CPython extension package (`motoml`) with `tomllib`-compatible `loads`/`load`, `load_file`, `parse`/`parse_file`, lazy `TomlDocument`/`TomlView`, `validate`, `to_tagged_json`, `dumps`/`dump`, optional `GpuTomlParser`, and typing stubs (`py.typed`, `_motoml.pyi`).
 - Portable Hatchling wheel build hook and GitHub Actions CI/CD pipelines for PyPI Trusted Publishing and GitHub Releases.
 
-[Unreleased]: https://github.com/IbarraSamuel/motoml/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/IbarraSamuel/motoml/compare/v1.3.3...HEAD
+[1.3.3]: https://github.com/IbarraSamuel/motoml/compare/v1.3.2...v1.3.3
 [1.3.0]: https://github.com/IbarraSamuel/motoml/compare/v0.1.0...v1.3.0
 [0.1.0]: https://github.com/IbarraSamuel/motoml/releases/tag/v0.1.0

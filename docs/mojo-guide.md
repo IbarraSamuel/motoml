@@ -1,6 +1,6 @@
 # Mojo Guide & API Reference
 
-`motoml` targets stable **Mojo `1.3.0`** (with optional **MAX `26.8.0`** for GPU acceleration via `motoml_gpu`). It uses a single flat-tape parser (`src/tape/`) and exposes `Toml` as a lightweight 32-byte value view parameterized by `Mode`.
+`motoml` targets stable **Mojo `1.3.0`** (with optional **MAX `26.8.0`** for GPU acceleration via `motoml_gpu`). It uses a single flat-tape parser (`src/motoml/tape/`) and exposes `Toml` as a lightweight 32-byte value view parameterized by `Mode`.
 
 For struct/enum/union reflection and TOML serialization, see [docs/serde-and-reflection.md](serde-and-reflection.md). For architecture and memory layout internals, see [DESIGN.md](../DESIGN.md).
 
