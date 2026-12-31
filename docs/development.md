@@ -7,7 +7,7 @@ This guide covers repository layout, building from source, running Mojo/Python/G
 ## Repository Layout
 
 ```text
-src/                     # Core pure-Mojo 1.3.* package (`motoml`)
+src/motoml/              # Core pure-Mojo 1.3.* package (`motoml`)
 ├── __init__.mojo        # Public re-exports
 ├── mode.mojo            # Mode.Strict, Mode.Eager, Mode.Trusted
 ├── parser.mojo          # parse_toml, try_parse_toml, parse_toml_file, TomlFile, TomlParser
@@ -76,7 +76,7 @@ pixi run package
 pixi run tests
 ```
 
-Each Mojo test task automatically precompiles `src/` and moves `motoml.mojoc` into `tests/motoml.mojoc` via Pixi task dependencies (`package` + `move-to-test`). Run individual suites with:
+Each Mojo test task automatically precompiles `src/motoml/` and moves `motoml.mojoc` into `tests/motoml.mojoc` via Pixi task dependencies (`package` + `move-to-test`). Run individual suites with:
 
 ```bash
 pixi run test-parsing

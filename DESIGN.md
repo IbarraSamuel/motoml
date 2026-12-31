@@ -7,7 +7,7 @@ This document describes the architecture, memory layout, algorithms, API design,
 ## 1. Design Goals & Invariants
 
 1. **Full TOML 1.1 Specification Compliance**: Pass all 712 official `toml-test` 1.1.0 test cases (218 valid + 494 invalid) in both `Mode.Strict` and `Mode.Eager`, and all 218 valid cases in `Mode.Trusted`, with byte-for-byte identical JSON serialization across all three modes.
-2. **Single Parser, Three Execution Modes**: One shared flat-tape parser (`src/tape/`) backs all modes via compile-time specialization (`strict: Bool`), eliminating parser drift:
+2. **Single Parser, Three Execution Modes**: One shared flat-tape parser (`src/motoml/tape/`) backs all modes via compile-time specialization (`strict: Bool`), eliminating parser drift:
    - **`Mode.Strict` (default)**: Zero-copy borrowing over the input `StringSpan` / `MappedFile` with full parse-time UTF-8, lexical, structural, duplicate-key, and scalar range validation.
    - **`Mode.Eager`**: Runs `Mode.Strict` validation and materializes all strings, keys, scalars, arrays, and temporals in place into compact owned storage with zero lifetime dependency on the input buffer.
    - **`Mode.Trusted`**: Zero-copy borrowing skipping parse-time UTF-8, duplicate-key, and scalar range checks for maximum throughput on pre-validated inputs, validating scalars lazily on `take[T]()`.
@@ -21,61 +21,61 @@ This document describes the architecture, memory layout, algorithms, API design,
 
 ```mermaid
 flowchart TD
-    Input["Input Source\nStringSpan / MappedFile"] --> Parser["_Parser[strict]\n(src/tape/reader.mojo)"]
-    Parser --> Lexer["SIMD Lexer & UTF-8 DFA\n(src/tape/lexer.mojo)"]
-    Parser --> Validator["Scalar & Escape Validators\n(src/tape/decode.mojo)"]
-    Parser --> KeyIdx["Adaptive KeyIndex\n(src/tape/key_index.mojo)"]
+    Input["Input Source\nStringSpan / MappedFile"] --> Parser["_Parser[strict]\n(src/motoml/tape/reader.mojo)"]
+    Parser --> Lexer["SIMD Lexer & UTF-8 DFA\n(src/motoml/tape/lexer.mojo)"]
+    Parser --> Validator["Scalar & Escape Validators\n(src/motoml/tape/decode.mojo)"]
+    Parser --> KeyIdx["Adaptive KeyIndex\n(src/motoml/tape/key_index.mojo)"]
     Parser --> Tape["_ParsedTape\nList[Node] + KeyIndex + array_slots"]
 
     Tape -->|"Mode.Strict / Mode.Trusted\n(Zero-Copy Borrow)"| LazyDoc["TomlDocument[Strict | Trusted, origin]"]
     Tape -->|"Mode.Eager\nSingle-Pass In-Place _materialize"| EagerDoc["TomlDocument[Mode.Eager, ImmUntrackedOrigin]\nOwned arena + inline scalars + temporals"]
 
-    LazyDoc --> View["32-Byte Register-Passable Views\nToml / TomlTable / TomlArray\n(src/types/view.mojo)"]
+    LazyDoc --> View["32-Byte Register-Passable Views\nToml / TomlTable / TomlArray\n(src/motoml/types/view.mojo)"]
     EagerDoc --> View
 
     View --> Cast["Unchecked Casts\nval[Kind.Str] / val[Kind.Integer] / ..."]
     View --> Reflect["Checked take[T]() & Struct Reflection\nSequential Cursor Hint + Cleanup"]
     View --> Iter["Document-Order Iterators\nTomlIter / eager_items / items_span / items"]
-    View --> Json["4 KB Stack-Buffered JSON Streamer\n_JsonBufWriter (src/types/json.mojo)"]
+    View --> Json["4 KB Stack-Buffered JSON Streamer\n_JsonBufWriter (src/motoml/types/json.mojo)"]
 ```
 
-### Module Layout (`src/`)
+### Module Layout (`src/motoml/`)
 
 | Module | Responsibility |
 |---|---|
-| `src/__init__.mojo` | Public package re-exports (`parse_toml`, `Toml`, `Kind`, `Mode`, iterators, temporals) |
-| `src/mode.mojo` | Compile-time-foldable `Mode` enum (`Strict`, `Eager`, `Trusted`) |
-| `src/parser.mojo` | `try_parse_toml`, `parse_toml`, `parse_toml_file`, `TomlFile`, reusable `TomlParser`, `toml_to_tagged_json` |
-| `src/result.mojo` | Linear `Result[T, E]` (comptime-friendly) and register-passable `ScalarResult[T]` |
-| `src/mmap_file.mojo` | POSIX `mmap` read-only file handle (`MappedFile`) |
-| `src/tape/node.mojo` | 32-byte `Node`, `NodeKind`, `NodeFlags`, and `KeySeg` |
-| `src/tape/lexer.mojo` | 256-byte character-class LUT, Keiser-Lemire SIMD UTF-8 validator, hybrid SIMD string/comment/whitespace scanners, scalar classifier |
-| `src/tape/decode.mojo` | SWAR integer decoder, fast float integration, speculative 16-byte SIMD string unescaping to buffer/writer |
-| `src/tape/fast_float.mojo` | Clinger + out-of-line Eisel-Lemire + Mushtak-Lemire 128-bit `Float64` conversion and SWAR 4/8-digit parsing |
-| `src/tape/fast_float_tables.mojo` | Precomputed 128-bit powers-of-ten LUT covering exponents `[-342, 308]` |
-| `src/tape/fmt_num.mojo` | Division-free jeaiii/yyjson integer formatter and native `UInt128` Dragonbox float formatter |
-| `src/tape/key_index.mojo` | Adaptive two-tier key lookup & duplicate detector (`SMALL_TABLE_LIMIT = 8` + flat hash table) |
-| `src/tape/reader.mojo` | `_Parser[strict]` stateful flat-tape builder and cold `line:col` error formatter |
-| `src/types/kind.mojo` | Runtime `KindTag` enum and compile-time `_Kind[id]` tokens (`Kind.String`, `Kind.Str`, ...) |
-| `src/types/tempo.mojo` | RFC 3339 / TOML 1.1 `Date`, nanosecond `Time`, `Offset`, `DateTime`, and 2-digit LUT formatters |
-| `src/types/store.mojo` | Document backing `_Store` (`KeyIndex`, `arena`, `array_slots`, `temporals`) |
-| `src/types/document.mojo` | Owning `TomlDocument[mode, origin]` and single-pass in-place `_materialize` |
-| `src/types/view.mojo` | 32-byte `Toml`, `TomlTable`, `TomlArray`, iterators, and `take[T]()` / `try_take[T]()` reflection engine |
-| `src/types/attr.mojo` | `@__annotation` schema metadata (`toml_attr`, `CaseStyle`) and compile-time case/attribute folding |
-| `src/types/reflection.mojo` | Container/union trait helpers, partial destruction, and cold-path `line:col` + path error builders |
-| `src/types/ser.mojo` | Direct-to-`String` / 4 KB stack-buffered two-pass TOML 1.1 serializer (`to_toml`, `write_toml`, `try_to_toml`) with compile-time key tokens |
-| `src/types/one_of.mojo` | Reflectable `OneOf[*Ts]` wrapper over `Variant[*Ts]` |
-| `src/types/json.mojo` | Direct-to-`String` / 4 KB stack-buffered `_JsonBufWriter` and speculative 16-byte SIMD JSON escaping |
+| `src/motoml/__init__.mojo` | Public package re-exports (`parse_toml`, `Toml`, `Kind`, `Mode`, iterators, temporals) |
+| `src/motoml/mode.mojo` | Compile-time-foldable `Mode` enum (`Strict`, `Eager`, `Trusted`) |
+| `src/motoml/parser.mojo` | `try_parse_toml`, `parse_toml`, `parse_toml_file`, `TomlFile`, reusable `TomlParser`, `toml_to_tagged_json` |
+| `src/motoml/result.mojo` | Linear `Result[T, E]` (comptime-friendly) and register-passable `ScalarResult[T]` |
+| `src/motoml/mmap_file.mojo` | POSIX `mmap` read-only file handle (`MappedFile`) |
+| `src/motoml/tape/node.mojo` | 32-byte `Node`, `NodeKind`, `NodeFlags`, and `KeySeg` |
+| `src/motoml/tape/lexer.mojo` | 256-byte character-class LUT, Keiser-Lemire SIMD UTF-8 validator, hybrid SIMD string/comment/whitespace scanners, scalar classifier |
+| `src/motoml/tape/decode.mojo` | SWAR integer decoder, fast float integration, speculative 16-byte SIMD string unescaping to buffer/writer |
+| `src/motoml/tape/fast_float.mojo` | Clinger + out-of-line Eisel-Lemire + Mushtak-Lemire 128-bit `Float64` conversion and SWAR 4/8-digit parsing |
+| `src/motoml/tape/fast_float_tables.mojo` | Precomputed 128-bit powers-of-ten LUT covering exponents `[-342, 308]` |
+| `src/motoml/tape/fmt_num.mojo` | Division-free jeaiii/yyjson integer formatter and native `UInt128` Dragonbox float formatter |
+| `src/motoml/tape/key_index.mojo` | Adaptive two-tier key lookup & duplicate detector (`SMALL_TABLE_LIMIT = 8` + flat hash table) |
+| `src/motoml/tape/reader.mojo` | `_Parser[strict]` stateful flat-tape builder and cold `line:col` error formatter |
+| `src/motoml/types/kind.mojo` | Runtime `KindTag` enum and compile-time `_Kind[id]` tokens (`Kind.String`, `Kind.Str`, ...) |
+| `src/motoml/types/tempo.mojo` | RFC 3339 / TOML 1.1 `Date`, nanosecond `Time`, `Offset`, `DateTime`, and 2-digit LUT formatters |
+| `src/motoml/types/store.mojo` | Document backing `_Store` (`KeyIndex`, `arena`, `array_slots`, `temporals`) |
+| `src/motoml/types/document.mojo` | Owning `TomlDocument[mode, origin]` and single-pass in-place `_materialize` |
+| `src/motoml/types/view.mojo` | 32-byte `Toml`, `TomlTable`, `TomlArray`, iterators, and `take[T]()` / `try_take[T]()` reflection engine |
+| `src/motoml/types/attr.mojo` | `@__annotation` schema metadata (`toml_attr`, `CaseStyle`) and compile-time case/attribute folding |
+| `src/motoml/types/reflection.mojo` | Container/union trait helpers, partial destruction, and cold-path `line:col` + path error builders |
+| `src/motoml/types/ser.mojo` | Direct-to-`String` / 4 KB stack-buffered two-pass TOML 1.1 serializer (`to_toml`, `write_toml`, `try_to_toml`) with compile-time key tokens |
+| `src/motoml/types/one_of.mojo` | Reflectable `OneOf[*Ts]` wrapper over `Variant[*Ts]` |
+| `src/motoml/types/json.mojo` | Direct-to-`String` / 4 KB stack-buffered `_JsonBufWriter` and speculative 16-byte SIMD JSON escaping |
 
 ---
 
 ## 3. Memory Layout & Core Data Structures
 
-### 3.1 `Mode` (`src/mode.mojo`)
+### 3.1 `Mode` (`src/motoml/mode.mojo`)
 
 `Mode` is implemented as an `EnumLike`, `TrivialRegisterPassable` struct wrapping `var _value: Int` (`0 = Strict`, `1 = Eager`, `2 = Trusted`) with `@always_inline("builtin")` constructors and comparisons. This allows Mojo's `where`-clause constraint solver (`where mode != Mode.Eager` vs `where mode == Mode.Eager`) to constant-fold mode equality during overload resolution so `parse_toml(src)` returns `TomlDocument[Mode.Strict, src.origin]` while `parse_toml[Mode.Eager](src)` returns an owned `TomlDocument[Mode.Eager, ImmUntrackedOrigin]`.
 
-### 3.2 32-Byte Tape `Node` (`src/tape/node.mojo`)
+### 3.2 32-Byte Tape `Node` (`src/motoml/tape/node.mojo`)
 
 Every TOML value (root table, headers, inline tables, arrays, array-of-tables elements, and scalars) is stored as a single 32-byte `Node` in a flat `List[Node]`:
 
@@ -100,7 +100,7 @@ Packing inline 64-bit scalars (`Int64`, `Float64`), `Bool`, and `Date` directly 
 - **Container state**: `DEFINED (0x01)`, `IMPLICIT (0x02)`, `INLINE (0x04)`, `DOTTED (0x08)`, `ARRAY_OF_TABLES (0x10)`, `INDEXED (0x20)`, `CONTIGUOUS (0x40)`, `SLOTTED (0x80)`.
 - **Scalar/String state** (disjoint from container `NodeKind`s): `HAS_ESCAPE (0x01)`, `MULTILINE (0x02)`, `LITERAL (0x04)`, `CANONICAL (0x08)`.
 
-### 3.3 Adaptive Two-Tier `KeyIndex` (`src/tape/key_index.mojo`)
+### 3.3 Adaptive Two-Tier `KeyIndex` (`src/motoml/tape/key_index.mojo`)
 
 Real-world TOML files (such as `Cargo.lock`, `pyproject.toml`, and nested configuration files) are dominated by hundreds or thousands of small tables (`<= 8` keys per `[section]` or `[[package]]`), alongside occasional flat tables with thousands of keys. Building a hash table entry for every key in small tables wastes both memory bandwidth and hash probes, while purely linear scans degrade to $O(N^2)$ on large tables.
 
@@ -125,7 +125,7 @@ Explicitly marking `_Parser`, `KeyIndex`, and `_JsonBufWriter` as `(Movable, not
 
 ## 4. Parsing, Materialization, & Indexing Algorithms
 
-### 4.1 SIMD UTF-8 Validation & Lexing (`src/tape/lexer.mojo`)
+### 4.1 SIMD UTF-8 Validation & Lexing (`src/motoml/tape/lexer.mojo`)
 
 - **Two-Level UTF-8 Validator (`is_valid_utf8_fast`)**:
   - Scans 64-byte blocks (`4 x 16B` NEON loads ORed together). Pure-ASCII blocks (`< 0x80`) advance `i += 64` with a single branch.
@@ -137,7 +137,7 @@ Explicitly marking `_Parser`, `KeyIndex`, and `_JsonBufWriter` as `(Movable, not
     - 1-byte scalar fast path immediately classifies single-digit integers (`0..9`) with `pv = 2` (`NodeFlags.CANONICAL`) without entering the loop.
     - Sets `pv = 2` (`CANONICAL`) for clean decimal integers (`[+-]?([0]|[1-9][0-9]*)`, `<= 18` digits — guaranteed cannot overflow `Int64`) and clean decimal floats (`[+-]?([0]|[1-9][0-9]*)\.[0-9]+`), and `pv = 1` for exact `true`/`false`, bypassing redundant second-pass validation in `Mode.Strict`.
 
-### 4.2 Single-Pass In-Place `Mode.Eager` Materializer (`src/types/document.mojo`)
+### 4.2 Single-Pass In-Place `Mode.Eager` Materializer (`src/motoml/types/document.mojo`)
 
 `Mode.Eager` converts a `Strict`-validated `_ParsedTape` into a self-contained `TomlDocument[Mode.Eager]` in a single pass with **one arena allocation**:
 
@@ -157,7 +157,7 @@ $$\text{last\_child} - \text{first\_child} == \text{len} - 1 \implies c_i == \te
 - **`NodeFlags.CONTIGUOUS`**: Set at the end of `_parse_array_node` (and `_finalize_aot_slots`) whenever `len <= 1` or `last_child - first_child == len - 1`. `arr[i]` resolves in **1 addition (`first_child + UInt32(i)`)** with **zero auxiliary memory** across `Strict`, `Trusted`, and `Eager`!
 - **`NodeFlags.SLOTTED`**: Set when an array is non-contiguous (contains non-empty nested arrays/tables) and `len > 8` (or any non-contiguous array in `Mode.Eager`), storing child indices in `store.array_slots[node.start .. node.start + node.len]` for O(1) lookup. Non-contiguous lazy arrays with `<= 8` elements walk at most 7 sibling links with zero `array_slots` allocation.
 
-### 4.4 SWAR, Eisel–Lemire, & Dragonbox Scalar Codecs (`src/tape/decode.mojo`, `src/tape/fast_float.mojo`, `src/tape/fmt_num.mojo`, `src/types/tempo.mojo`)
+### 4.4 SWAR, Eisel–Lemire, & Dragonbox Scalar Codecs (`src/motoml/tape/decode.mojo`, `src/motoml/tape/fast_float.mojo`, `src/motoml/tape/fmt_num.mojo`, `src/motoml/types/tempo.mojo`)
 
 - **Integers**: Canonical decimal integers (`NodeFlags.CANONICAL`) skip sign/base/underscore branches and decode 4 or 8 ASCII digits in parallel via SWAR (`_parse_4d_swar`, `_parse_8d_swar`). Integer serialization uses a division-free jeaiii/yyjson formatter (`fmt_num.mojo`).
 - **Floats**: Canonical and scientific floats with `<= 15` significant digits and `|effective_exp| <= 22` hit the fast Clinger path; full 19-digit mantissas and exponents in `[-342, 308]` resolve via out-of-line Eisel–Lemire + Mushtak–Lemire 128-bit conversion (`fast_float.mojo`, `fast_float_tables.mojo`) without heap `atof` fallbacks. Float formatting uses a native `UInt128` Dragonbox implementation (`fmt_num.mojo`).
@@ -165,7 +165,7 @@ $$\text{last\_child} - \text{first\_child} == \text{len} - 1 \implies c_i == \te
 
 ---
 
-## 5. Stack-Buffered JSON Streaming (`src/types/json.mojo`)
+## 5. Stack-Buffered JSON Streaming (`src/motoml/types/json.mojo`)
 
 `doc.to_json(writer)` wraps the caller's `Writer` in `_JsonBufWriter[W]` (`not RegisterPassable`), specializing `W == String` to write directly into the destination `String`'s raw backing buffer (zero intermediate 4 KB copies/flushes) while using a 4 KB stack buffer for generic `Writer`s:
 
@@ -179,7 +179,7 @@ $$\text{last\_child} - \text{first\_child} == \text{len} - 1 \implies c_i == \te
 
 `Toml.take[T]()` and `to_toml()` use Mojo's compile-time `reflect[T]` and `@__annotation` primitives to map bidirectionally between TOML 1.1 and typed Mojo values:
 
-- **Zero-Cost Compile-Time Schema Folding (`src/types/attr.mojo`)**:
+- **Zero-Cost Compile-Time Schema Folding (`src/motoml/types/attr.mojo`)**:
   - `toml_attr.rename(...)` and `toml_attr.rename_all(style)` (`CaseStyle.kebab`, `.camel`, `.pascal`, `.snake`, `.screaming_snake`, `.screaming_kebab`) compute effective `StaticString` key and case names **entirely at compile time** via `get_static_string`, adding **0 ns** of runtime overhead over plain struct reflection.
   - `toml_attr.deny_unknown_fields` exploits injective field-to-node matching to verify table exhaustiveness in **O(1) (a single integer comparison)** on valid tables across `Strict`, `Eager`, and `Trusted`, scanning keys only on the cold failure path.
   - Supports `toml_attr.alias(...)`, `toml_attr.default(...)`, `toml_attr.default_init`, `toml_attr.skip`, `toml_attr.skip_if_empty`, `toml_attr.flatten` (both nested structs and catch-all `Dict[K, V]`), and union `toml_attr.tag(...)` / `toml_attr.content(...)`.
@@ -192,7 +192,7 @@ $$\text{last\_child} - \text{first\_child} == \text{len} - 1 \implies c_i == \te
 - **Exception-Safe Partial Cleanup & Cold-Path Diagnostics**:
   - Structs, `Tuple`s, and `Array`s initialize into `MaybeUninit[T]` and run reverse-order `unsafe_deinit_pointee` on `0 .. i - 1` if element/field `i` fails.
   - Cold-path error handlers (`@inline(.never)`) splice field, dict-key, and `[index]` segments with 1-based source `(line:col)` locations (e.g. `TOML take error at routes[1].port (8:8): ...`) with zero hot-path overhead.
-- **Two-Pass Direct-to-`String` / Stack-Buffered Serializer (`src/types/ser.mojo`)**:
+- **Two-Pass Direct-to-`String` / Stack-Buffered Serializer (`src/motoml/types/ser.mojo`)**:
   - `write_toml` / `to_toml` stream through `_JsonBufWriter` (writing directly into `String` storage or a 4 KB stack buffer, with speculative 16-byte SIMD escaping including `0x7F` DEL, compile-time pre-formatted key tokens via `get_static_string`, and `fmt_num` integer/Dragonbox float formatting), emitting inline scalars/arrays (and empty `key = []` table arrays) in Pass 1 before `[section]` and `[[array_of_tables]]` headers in Pass 2 (~80 ns/call).
 
 ---

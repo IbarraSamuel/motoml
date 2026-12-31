@@ -196,7 +196,7 @@ class CustomBuildHook(BuildHookInterface[BuilderConfig]):
         build_data["pure_python"] = False
 
         project_root = Path(self.root)
-        src_dir = project_root / "src"
+        src_dir = project_root / "src" / "motoml"
         gpu_dir = project_root / "gpu"
         interop_dir = project_root / "python" / "interop"
         cpu_entry = interop_dir / "cpu_entry.mojo"
